@@ -42,6 +42,7 @@ export async function createCheckoutSession(
     );
     bodyParams.append('line_items[0][price_data][unit_amount]', amount.toString());
     bodyParams.append('line_items[0][price_data][recurring][interval]', 'month');
+    bodyParams.append('line_items[0][quantity]', '1');
     bodyParams.append('metadata[plan]', plan);
     bodyParams.append('metadata[email]', email);
     bodyParams.append('success_url', `${successUrl}?session_id={CHECKOUT_SESSION_ID}`);
