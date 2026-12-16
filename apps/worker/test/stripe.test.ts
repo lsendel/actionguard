@@ -7,8 +7,20 @@ import {
 import type { Env } from '../src/types.js';
 
 describe('Stripe Checkout & Subscription Webhook', () => {
-  it('creates test checkout session when STRIPE_SECRET_KEY is omitted', async () => {
+  it('fails closed when STRIPE_SECRET_KEY is omitted (no key without payment)', async () => {
     const env = {} as Env;
+    await expect(
+      createCheckoutSession(env, {
+        plan: 'pro',
+        email: 'dev@testco.com',
+        successUrl: 'https://actionguard.ai/pricing/success',
+        cancelUrl: 'https://actionguard.ai/pricing',
+      }),
+    ).rejects.toThrow('Payments are not configured');
+  });
+
+  it('creates test checkout session only when ALLOW_TEST_CHECKOUT is explicit', async () => {
+    const env = { ALLOW_TEST_CHECKOUT: 'true' } as Env;
     const result = await createCheckoutSession(env, {
       plan: 'pro',
       email: 'dev@testco.com',
@@ -70,7 +82,7 @@ describe('Stripe Checkout & Subscription Webhook', () => {
       }),
     };
 
-    const env = { actionguard_db: mockDb } as unknown as Env;
+    const env = { actionguard_db: mockDb, ALLOW_TEST_CHECKOUT: 'true' } as unknown as Env;
 
     const key1 = await createCheckoutSession(env, {
       plan: 'pro',

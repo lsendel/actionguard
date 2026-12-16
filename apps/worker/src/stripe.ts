@@ -17,6 +17,12 @@ export async function createCheckoutSession(
 ): Promise<CheckoutResult> {
   const { plan, email, successUrl, cancelUrl } = params;
 
+  // Fail closed: never provision a real API key without a completed payment.
+  // The direct-provision path exists only for explicit test/dev environments.
+  if (!env.STRIPE_SECRET_KEY && env.ALLOW_TEST_CHECKOUT !== 'true') {
+    throw new Error('Payments are not configured');
+  }
+
   if (env.STRIPE_SECRET_KEY) {
     const amount = plan === 'pro' ? 4900 : 1900;
     const bodyParams = new URLSearchParams();
@@ -57,9 +63,13 @@ export async function createCheckoutSession(
         sessionId: data.id,
       };
     }
+    // Stripe is configured but the session could not be created: fail closed,
+    // never fall through to provisioning a key without payment.
+    throw new Error(`Stripe checkout unavailable (status ${stripeRes.status})`);
   }
 
-  // Graceful test/sandbox fallback: Provision a key directly with test session
+  // Explicit test/dev path only (ALLOW_TEST_CHECKOUT=true, no Stripe key):
+  // provision a key directly with a test session.
   const testSessionId = `cs_test_${Math.random().toString(36).substring(2, 12)}`;
   const keyResult = await createNewApiKey(env, email, `Stripe ${plan} Key`, plan);
 

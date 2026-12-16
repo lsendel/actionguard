@@ -4,5 +4,6 @@ export interface Env {
   RESEND_API_KEY?: string;
   ALERT_FROM_EMAIL?: string;
   STRIPE_SECRET_KEY?: string;
+  ALLOW_TEST_CHECKOUT?: string;
   STRIPE_WEBHOOK_SECRET?: string;
 }
