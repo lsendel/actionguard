@@ -41,6 +41,35 @@ import { serviceVisibility } from './visibility.js';
 
 const app = new Hono<{ Bindings: Env }>();
 
+function constantTimeEquals(a: string, b: string): boolean {
+  const enc = new TextEncoder();
+  const aBytes = enc.encode(a);
+  const bBytes = enc.encode(b);
+  if (aBytes.length !== bBytes.length) return false;
+  let diff = 0;
+  for (let i = 0; i < aBytes.length; i++) {
+    diff |= aBytes[i] ^ bBytes[i];
+  }
+  return diff === 0;
+}
+
+function requireAdminAuth(c: Context<{ Bindings: Env }>): Response | null {
+  const expected = c.env?.ADMIN_API_TOKEN?.trim();
+  if (!expected) {
+    return c.json(
+      { error: 'Admin operational endpoint disabled (ADMIN_API_TOKEN not configured)' },
+      503,
+    );
+  }
+  const authHeader = c.req.header('authorization') ?? '';
+  const bearer = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
+  const candidate = bearer || (c.req.header('x-admin-token') ?? '').trim();
+  if (!candidate || !constantTimeEquals(candidate, expected)) {
+    return c.json({ error: 'Unauthorized' }, 401);
+  }
+  return null;
+}
+
 function createInternalFetcher(env: Env): typeof fetch {
   return async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
     const urlStr =
@@ -634,6 +663,8 @@ app.post('/api/playground/analyze', async (c) => {
 
 // API: Automated Ingestion Crawler Sync for Official MCP Servers
 app.post('/api/catalog/sync', async (c) => {
+  const authErr = requireAdminAuth(c);
+  if (authErr) return authErr;
   const result = await syncCrawlerCatalog(c.env);
   return c.json(result);
 });
@@ -714,7 +745,7 @@ app.get('/server.json', (c) => {
     title: 'ActionGuard Protocol Inspector Agent',
     description:
       'Diff and poisoning detection for MCP servers: catch schema drift and prompt poisoning.',
-    version: '1.0.2',
+    version: '1.0.3',
     repository: {
       url: 'https://github.com/lsendel/actionguard',
       source: 'github',
@@ -741,7 +772,7 @@ app.get('/.well-known/agent-card.json', (c) => {
     name: 'ActionGuard Protocol Inspector Agent',
     description:
       'Diff and poisoning detection for MCP servers: catch schema drift and prompt poisoning.',
-    version: '1.0.2',
+    version: '1.0.3',
     documentationUrl: 'https://actionguard.ai/docs',
     provider: {
       organization: 'ActionGuard Protocol Inspector Agent',
@@ -783,6 +814,8 @@ app.get(`/${INDEXNOW_KEY}.txt`, (c) => {
 
 // API: Trigger IndexNow Instant Search Engine Indexing
 app.post('/api/seo/indexnow', async (c) => {
+  const authErr = requireAdminAuth(c);
+  if (authErr) return authErr;
   const result = await submitToIndexNow(c.env);
   return c.json(result, result.success ? 200 : 500);
 });
@@ -1007,12 +1040,129 @@ app.post('/api/watchlist/subscribe', async (c) => {
 
 // Weekly Schema Drift Digest Dispatcher API
 app.post('/api/alerts/digest', async (c) => {
+  const authErr = requireAdminAuth(c);
+  if (authErr) return authErr;
   const result = await dispatchWeeklyDigest(c.env);
   return c.json({
     success: true,
     ...result,
   });
 });
+
+interface SnapshotStmtResult {
+  statements: D1PreparedStatement[];
+  schemaChanged: boolean;
+  descriptionsChanged: boolean;
+}
+
+function prepareSnapshotAndDriftStatements(
+  db: D1Database,
+  params: {
+    endpointId: string;
+    report: InspectionReport;
+    latestSnap: { id: string; schema_sha256: string; descriptions_sha256: string } | null;
+    priorEndpointSchema: string | null;
+    priorEndpointDesc: string | null;
+  },
+): SnapshotStmtResult {
+  const schemaHash = params.report.hashes?.schema_sha256 || null;
+  const descriptionsHash = params.report.hashes?.descriptions_sha256 || null;
+  if (!schemaHash || !descriptionsHash) {
+    return { statements: [], schemaChanged: false, descriptionsChanged: false };
+  }
+
+  const statements: D1PreparedStatement[] = [];
+  const prevSchema = params.latestSnap?.schema_sha256 ?? params.priorEndpointSchema;
+  const prevDesc = params.latestSnap?.descriptions_sha256 ?? params.priorEndpointDesc;
+  const schemaChanged = Boolean(prevSchema && prevSchema !== schemaHash);
+  const descriptionsChanged = Boolean(prevDesc && prevDesc !== descriptionsHash);
+  const needsSnapshot = !params.latestSnap || schemaChanged || descriptionsChanged;
+
+  if (!needsSnapshot) {
+    return { statements, schemaChanged: false, descriptionsChanged: false };
+  }
+
+  let fromSnapshotId = params.latestSnap?.id ?? null;
+  if (
+    !fromSnapshotId &&
+    params.priorEndpointSchema &&
+    params.priorEndpointDesc &&
+    (schemaChanged || descriptionsChanged)
+  ) {
+    fromSnapshotId = `snap_${Math.random().toString(36).substring(2, 10)}`;
+    statements.push(
+      db
+        .prepare(
+          `INSERT INTO snapshots (id, endpoint_id, protocol_version, server_version, schema_sha256, descriptions_sha256, tool_count, estimated_token_cost, lint_score, r2_payload_key)
+           VALUES (?, ?, '2024-11-05', '1.0.3', ?, ?, 0, 0, 0, ?)`,
+        )
+        .bind(
+          fromSnapshotId,
+          params.endpointId,
+          params.priorEndpointSchema,
+          params.priorEndpointDesc,
+          `snapshots/${fromSnapshotId}.json`,
+        ),
+    );
+  }
+
+  const toSnapshotId = `snap_${Math.random().toString(36).substring(2, 10)}`;
+  const toolCount = params.report.hashes?.tool_count ?? params.report.tools?.length ?? 0;
+  const tokenCost = params.report.tokenCostEstimate ?? 0;
+  const lintScore = params.report.score?.numericalScore ?? 0;
+  const r2Key = params.report.id
+    ? `reports/${params.report.id}.json`
+    : `snapshots/${toSnapshotId}.json`;
+
+  statements.push(
+    db
+      .prepare(
+        `INSERT INTO snapshots (id, endpoint_id, protocol_version, server_version, schema_sha256, descriptions_sha256, tool_count, estimated_token_cost, lint_score, r2_payload_key)
+         VALUES (?, ?, '2024-11-05', '1.0.3', ?, ?, ?, ?, ?, ?)`,
+      )
+      .bind(
+        toSnapshotId,
+        params.endpointId,
+        schemaHash,
+        descriptionsHash,
+        toolCount,
+        tokenCost,
+        lintScore,
+        r2Key,
+      ),
+  );
+
+  if (fromSnapshotId && (schemaChanged || descriptionsChanged)) {
+    const eventId = `drift_${Math.random().toString(36).substring(2, 10)}`;
+    const severity = schemaChanged ? 'breaking' : 'security_warning';
+    const changeType = schemaChanged ? 'schema_modified' : 'description_mutated';
+    statements.push(
+      db
+        .prepare(
+          `INSERT INTO drift_events (id, endpoint_id, from_snapshot_id, to_snapshot_id, severity, change_type, summary_json)
+           VALUES (?, ?, ?, ?, ?, ?, ?)`,
+        )
+        .bind(
+          eventId,
+          params.endpointId,
+          fromSnapshotId,
+          toSnapshotId,
+          severity,
+          changeType,
+          JSON.stringify({
+            schemaChanged,
+            descriptionsChanged,
+            previousSchemaHash: prevSchema,
+            newSchemaHash: schemaHash,
+            previousDescHash: prevDesc,
+            newDescHash: descriptionsHash,
+          }),
+        ),
+    );
+  }
+
+  return { statements, schemaChanged, descriptionsChanged };
+}
 
 // Shared helper to enforce One domain, one profile and track real probe results
 export async function persistInspectionReport(
@@ -1050,9 +1200,15 @@ export async function persistInspectionReport(
   // Retrieve existing endpoint ID if present, to prevent creating duplicate endpoints
   const existingEp = existing
     ? await db
-        .prepare('SELECT id FROM service_endpoints WHERE service_id = ? LIMIT 1')
+        .prepare(
+          'SELECT id, current_schema_sha256, current_descriptions_sha256 FROM service_endpoints WHERE service_id = ? LIMIT 1',
+        )
         .bind(existing.id)
-        .first<{ id: string }>()
+        .first<{
+          id: string;
+          current_schema_sha256: string | null;
+          current_descriptions_sha256: string | null;
+        }>()
     : null;
   const endpointId = existingEp?.id || `ep_${serviceId.replace(/^srv_/, '')}`;
 
@@ -1068,6 +1224,26 @@ export async function persistInspectionReport(
   const schemaHash = report.hashes.schema_sha256 || null;
   const descriptionsHash = report.hashes.descriptions_sha256 || null;
   const probeId = `prb_${Math.random().toString(36).substring(2, 10)}`;
+
+  const latestSnap =
+    existingEp && isUp && schemaHash && descriptionsHash
+      ? await db
+          .prepare(
+            'SELECT id, schema_sha256, descriptions_sha256 FROM snapshots WHERE endpoint_id = ? ORDER BY observed_at DESC, rowid DESC LIMIT 1',
+          )
+          .bind(endpointId)
+          .first<{ id: string; schema_sha256: string; descriptions_sha256: string }>()
+      : null;
+
+  const snapBatch = isUp
+    ? prepareSnapshotAndDriftStatements(db, {
+        endpointId,
+        report,
+        latestSnap,
+        priorEndpointSchema: existingEp?.current_schema_sha256 ?? null,
+        priorEndpointDesc: existingEp?.current_descriptions_sha256 ?? null,
+      })
+    : { statements: [] };
 
   if (!existing) {
     await db.batch([
@@ -1122,6 +1298,7 @@ export async function persistInspectionReport(
           gradeToStore,
           JSON.stringify(report.findings),
         ),
+      ...snapBatch.statements,
     ]);
   } else {
     // Preserve verification_tier; never raise or lower tier on inspection
@@ -1162,6 +1339,7 @@ export async function persistInspectionReport(
           gradeToStore,
           JSON.stringify(report.findings),
         ),
+      ...snapBatch.statements,
     ]);
   }
 
@@ -1480,7 +1658,7 @@ const handleMcpProtocol = async (c: Context<{ Bindings: Env }>) => {
         capabilities: { tools: {} },
         serverInfo: {
           name: 'actionguard-inspector',
-          version: '1.0.2',
+          version: '1.0.3',
         },
       },
     });
@@ -1644,6 +1822,167 @@ app.all('/v1/proxy/:slug', async (c) =>
 );
 app.all('/v1/routing/proxy', async (c) => handleProxyRequest(c.req.raw, c.env));
 
+export async function runScheduledProbe(
+  env: Env,
+  ctx?: Pick<ExecutionContext, 'waitUntil'>,
+  options?: { fetchFn?: typeof fetch },
+): Promise<void> {
+  if (!env.actionguard_db) return;
+
+  try {
+    const endpoints = await env.actionguard_db
+      .prepare(
+        `SELECT id, service_id, url, current_schema_sha256, current_descriptions_sha256
+         FROM service_endpoints
+         WHERE is_active = 1
+         ORDER BY last_checked_at ASC NULLS FIRST
+         LIMIT 5`,
+      )
+      .all<{
+        id: string;
+        service_id: string;
+        url: string;
+        current_schema_sha256: string | null;
+        current_descriptions_sha256: string | null;
+      }>();
+
+    if (!endpoints.results || endpoints.results.length === 0) return;
+
+    const fetcher = options?.fetchFn ?? createInternalFetcher(env);
+    const tasks: Promise<void>[] = [];
+
+    for (const ep of endpoints.results) {
+      const task = (async () => {
+        try {
+          const report = await runInspection(ep.url, { fetchFn: fetcher });
+          const isUnreachable = report.findings.some((f) => f.id === 'transport_unreachable');
+          const status = isUnreachable ? 'down' : 'up';
+          const gradeToStore = isUnreachable ? 'Unreachable' : report.score.grade;
+          const latencyFinding = report.findings.find(
+            (f) => f.id === 'transport_latency_fast' || f.id === 'transport_latency_standard',
+          );
+          const latencyMs =
+            typeof latencyFinding?.details === 'number' ? latencyFinding.details : null;
+
+          const latestSnap = !isUnreachable
+            ? await env.actionguard_db
+                .prepare(
+                  'SELECT id, schema_sha256, descriptions_sha256 FROM snapshots WHERE endpoint_id = ? ORDER BY observed_at DESC, rowid DESC LIMIT 1',
+                )
+                .bind(ep.id)
+                .first<{ id: string; schema_sha256: string; descriptions_sha256: string }>()
+            : null;
+
+          const snapBatch = !isUnreachable
+            ? prepareSnapshotAndDriftStatements(env.actionguard_db, {
+                endpointId: ep.id,
+                report,
+                latestSnap,
+                priorEndpointSchema: ep.current_schema_sha256,
+                priorEndpointDesc: ep.current_descriptions_sha256,
+              })
+            : { statements: [], schemaChanged: false, descriptionsChanged: false };
+
+          await env.actionguard_db.batch([
+            env.actionguard_db
+              .prepare(
+                `UPDATE service_endpoints
+                 SET current_schema_sha256 = ?,
+                     current_descriptions_sha256 = ?,
+                     last_status = ?,
+                     last_latency_ms = ?,
+                     last_checked_at = datetime('now')
+                 WHERE id = ?`,
+              )
+              .bind(
+                report.hashes.schema_sha256 || ep.current_schema_sha256 || null,
+                report.hashes.descriptions_sha256 || ep.current_descriptions_sha256 || null,
+                status,
+                latencyMs,
+                ep.id,
+              ),
+            env.actionguard_db
+              .prepare('UPDATE services SET overall_grade = ? WHERE id = ?')
+              .bind(gradeToStore, ep.service_id),
+            env.actionguard_db
+              .prepare(
+                `INSERT INTO probes (id, endpoint_id, probed_at, status, latency_ms, grade, findings_json)
+                 VALUES (?, ?, datetime('now'), ?, ?, ?, ?)`,
+              )
+              .bind(
+                `prb_${Math.random().toString(36).substring(2, 10)}`,
+                ep.id,
+                status,
+                latencyMs,
+                gradeToStore,
+                JSON.stringify(report.findings),
+              ),
+            ...snapBatch.statements,
+          ]);
+
+          if (snapBatch.schemaChanged || snapBatch.descriptionsChanged) {
+            const svc = await env.actionguard_db
+              .prepare('SELECT display_name, canonical_domain, slug FROM services WHERE id = ?')
+              .bind(ep.service_id)
+              .first<{ display_name: string; canonical_domain: string; slug: string }>();
+
+            if (svc) {
+              const severity = snapBatch.schemaChanged ? 'breaking' : 'security_warning';
+              const changeType = snapBatch.schemaChanged
+                ? 'schema_modified'
+                : 'description_mutated';
+              const prevSchema = latestSnap?.schema_sha256 ?? ep.current_schema_sha256 ?? '';
+              const prevDesc =
+                latestSnap?.descriptions_sha256 ?? ep.current_descriptions_sha256 ?? '';
+              const oldHash = snapBatch.schemaChanged ? prevSchema : prevDesc;
+              const newHash = snapBatch.schemaChanged
+                ? report.hashes.schema_sha256
+                : report.hashes.descriptions_sha256;
+              const alertTask = dispatchDriftAlerts(
+                env,
+                ep.service_id,
+                svc.display_name,
+                svc.canonical_domain,
+                svc.slug,
+                changeType,
+                severity,
+                oldHash,
+                newHash,
+                `https://actionguard.ai/servers/${svc.slug}`,
+              );
+              if (ctx) ctx.waitUntil(alertTask);
+              else await alertTask;
+            }
+          }
+        } catch {
+          await env.actionguard_db.batch([
+            env.actionguard_db
+              .prepare(
+                `UPDATE service_endpoints SET last_status = 'down', last_checked_at = datetime('now') WHERE id = ?`,
+              )
+              .bind(ep.id),
+            env.actionguard_db
+              .prepare("UPDATE services SET overall_grade = 'Unreachable' WHERE id = ?")
+              .bind(ep.service_id),
+            env.actionguard_db
+              .prepare(
+                `INSERT INTO probes (id, endpoint_id, probed_at, status, latency_ms, grade, findings_json)
+                 VALUES (?, ?, datetime('now'), 'down', NULL, 'Unreachable', '[]')`,
+              )
+              .bind(`prb_${Math.random().toString(36).substring(2, 10)}`, ep.id),
+          ]);
+        }
+      })();
+      if (ctx) ctx.waitUntil(task);
+      tasks.push(task);
+    }
+
+    await Promise.all(tasks);
+  } catch (err) {
+    console.error('Scheduled probe failed:', err);
+  }
+}
+
 // Export default object with fetch and scheduled cron handler
 export default {
   fetch: app.fetch,
@@ -1652,160 +1991,7 @@ export default {
    * Cloudflare Scheduled Cron Handler (Runs every 15 minutes)
    * Probes active endpoints, detects schema drift, and updates D1 status.
    */
-  async scheduled(event: ScheduledEvent, env: Env, ctx: ExecutionContext): Promise<void> {
-    if (!env.actionguard_db) return;
-
-    try {
-      // Pick up to 5 endpoints due for probing
-      const endpoints = await env.actionguard_db
-        .prepare(
-          `SELECT id, service_id, url, current_schema_sha256, current_descriptions_sha256
-           FROM service_endpoints
-           WHERE is_active = 1
-           ORDER BY last_checked_at ASC NULLS FIRST
-           LIMIT 5`,
-        )
-        .all<{
-          id: string;
-          service_id: string;
-          url: string;
-          current_schema_sha256: string;
-          current_descriptions_sha256: string;
-        }>();
-
-      if (!endpoints.results || endpoints.results.length === 0) return;
-
-      const internalFetcher = createInternalFetcher(env);
-
-      for (const ep of endpoints.results) {
-        ctx.waitUntil(
-          (async () => {
-            try {
-              const report = await runInspection(ep.url, { fetchFn: internalFetcher });
-
-              // Check for drift
-              const schemaChanged = report.hashes.schema_sha256 !== ep.current_schema_sha256;
-              const descriptionsChanged =
-                report.hashes.descriptions_sha256 !== ep.current_descriptions_sha256;
-
-              if (schemaChanged || descriptionsChanged) {
-                const eventId = `drift_${Math.random().toString(36).substring(2, 9)}`;
-                const severity = schemaChanged ? 'breaking' : 'security_warning';
-                const changeType = schemaChanged ? 'schema_modified' : 'description_mutated';
-
-                await env.actionguard_db
-                  .prepare(
-                    `INSERT INTO drift_events (id, endpoint_id, from_snapshot_id, to_snapshot_id, severity, change_type, summary_json)
-                     VALUES (?, ?, 'prev', ?, ?, ?, ?)`,
-                  )
-                  .bind(
-                    eventId,
-                    ep.id,
-                    report.id,
-                    severity,
-                    changeType,
-                    JSON.stringify({
-                      schemaChanged,
-                      descriptionsChanged,
-                      newSchemaHash: report.hashes.schema_sha256,
-                      newDescHash: report.hashes.descriptions_sha256,
-                    }),
-                  )
-                  .run();
-
-                // Dispatch real-time alerts to watchlist subscribers via Resend and Webhooks
-                const svc = await env.actionguard_db
-                  .prepare('SELECT display_name, canonical_domain, slug FROM services WHERE id = ?')
-                  .bind(ep.service_id)
-                  .first<{ display_name: string; canonical_domain: string; slug: string }>();
-
-                if (svc) {
-                  ctx.waitUntil(
-                    dispatchDriftAlerts(
-                      env,
-                      ep.service_id,
-                      svc.display_name,
-                      svc.canonical_domain,
-                      svc.slug,
-                      changeType,
-                      severity,
-                      ep.current_schema_sha256,
-                      report.hashes.schema_sha256,
-                      `https://actionguard.ai/servers/${svc.slug}`,
-                    ),
-                  );
-                }
-              }
-
-              // Update endpoint record and record probe
-              const isUnreachable = report.findings.some((f) => f.id === 'transport_unreachable');
-              const status = isUnreachable ? 'down' : 'up';
-              const gradeToStore = isUnreachable ? 'Unreachable' : report.score.grade;
-              const latencyFinding = report.findings.find(
-                (f) => f.id === 'transport_latency_fast' || f.id === 'transport_latency_standard',
-              );
-              const latencyMs =
-                typeof latencyFinding?.details === 'number' ? latencyFinding.details : null;
-
-              await env.actionguard_db.batch([
-                env.actionguard_db
-                  .prepare(
-                    `UPDATE service_endpoints
-                     SET current_schema_sha256 = ?,
-                         current_descriptions_sha256 = ?,
-                         last_status = ?,
-                         last_latency_ms = ?,
-                         last_checked_at = datetime('now')
-                     WHERE id = ?`,
-                  )
-                  .bind(
-                    report.hashes.schema_sha256 || null,
-                    report.hashes.descriptions_sha256 || null,
-                    status,
-                    latencyMs,
-                    ep.id,
-                  ),
-                env.actionguard_db
-                  .prepare('UPDATE services SET overall_grade = ? WHERE id = ?')
-                  .bind(gradeToStore, ep.service_id),
-                env.actionguard_db
-                  .prepare(
-                    `INSERT INTO probes (id, endpoint_id, probed_at, status, latency_ms, grade, findings_json)
-                     VALUES (?, ?, datetime('now'), ?, ?, ?, ?)`,
-                  )
-                  .bind(
-                    `prb_${Math.random().toString(36).substring(2, 10)}`,
-                    ep.id,
-                    status,
-                    latencyMs,
-                    gradeToStore,
-                    JSON.stringify(report.findings),
-                  ),
-              ]);
-            } catch {
-              // Mark unreachable on network error
-              await env.actionguard_db.batch([
-                env.actionguard_db
-                  .prepare(
-                    `UPDATE service_endpoints SET last_status = 'down', last_checked_at = datetime('now') WHERE id = ?`,
-                  )
-                  .bind(ep.id),
-                env.actionguard_db
-                  .prepare("UPDATE services SET overall_grade = 'Unreachable' WHERE id = ?")
-                  .bind(ep.service_id),
-                env.actionguard_db
-                  .prepare(
-                    `INSERT INTO probes (id, endpoint_id, probed_at, status, latency_ms, grade, findings_json)
-                     VALUES (?, ?, datetime('now'), 'down', NULL, 'Unreachable', '[]')`,
-                  )
-                  .bind(`prb_${Math.random().toString(36).substring(2, 10)}`, ep.id),
-              ]);
-            }
-          })(),
-        );
-      }
-    } catch (err) {
-      console.error('Scheduled probe failed:', err);
-    }
+  async scheduled(_event: ScheduledEvent, env: Env, ctx: ExecutionContext): Promise<void> {
+    await runScheduledProbe(env, ctx);
   },
 };

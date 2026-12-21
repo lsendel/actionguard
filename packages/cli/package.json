@@ -1,6 +1,6 @@
 {
   "name": "@actionguard/cli",
-  "version": "1.0.2",
+  "version": "1.0.3",
   "description": "Official CLI for ActionGuard.ai — Live protocol audits, manifest compilation, and CI/CD schema drift gates for AI agents and MCP servers.",
   "type": "module",
   "bin": {
