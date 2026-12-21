@@ -32,7 +32,12 @@ import { renderPricingHtml } from './pricing-ui.js';
 import { handleProxyRequest } from './proxy.js';
 import { renderRobotsTxt, renderSitemapXml } from './seo.js';
 import { renderServerProfileHtml } from './server-profile.js';
-import { type StatusServiceItem, renderStatusHtml } from './status-ui.js';
+import {
+  type RecentDriftItem,
+  type StatusServiceItem,
+  queryRecentListedDrifts,
+  renderStatusHtml,
+} from './status-ui.js';
 import { createCheckoutSession, handleStripeWebhook, renderPricingSuccessHtml } from './stripe.js';
 import type { Env } from './types.js';
 import { renderHomepageHtml, renderIndexHtml, renderReportHtml } from './ui.js';
@@ -209,6 +214,7 @@ app.get('/leaderboard', (c) => c.redirect('/index', 301));
 // Public Ecosystem Status Dashboard
 app.get('/status', async (c) => {
   let services: StatusServiceItem[] = [];
+  let recentDrifts: RecentDriftItem[] = [];
   let totalServers = 0;
   let onlineCount = 0;
   let averageLatencyMs = 45;
@@ -238,6 +244,7 @@ app.get('/status', async (c) => {
           averageLatencyMs = Math.round(latencies.reduce((a, b) => a + b, 0) / latencies.length);
         }
       }
+      recentDrifts = await queryRecentListedDrifts(c.env.actionguard_db);
     } catch {
       // Fallback gracefully
     }
@@ -249,7 +256,7 @@ app.get('/status', async (c) => {
       totalServers,
       onlineCount,
       averageLatencyMs,
-      recentDrifts: [],
+      recentDrifts,
     }),
   );
 });
@@ -289,7 +296,7 @@ app.get('/feed.xml', async (c) => {
             link: `https://actionguard.ai/servers/${snap.slug}`,
             description: `Point-in-time schema fingerprint recorded for ${snap.canonical_domain}. Schema SHA-256: ${snap.schema_sha256}. Security score: ${snap.lint_score}/100.`,
             pubDate: new Date(snap.observed_at).toUTCString(),
-            guid: `snap_${snap.id}`,
+            guid: snap.id.startsWith('snap_') ? snap.id : `snap_${snap.id}`,
           });
         }
       }
@@ -301,16 +308,19 @@ app.get('/feed.xml', async (c) => {
   // Fallback initial feed item if no snapshots exist yet
   if (items.length === 0) {
     items.push({
-      title: 'ActionGuard Ecosystem Live: 43 Canonical MCP Servers Indexed',
+      title: 'ActionGuard Ecosystem Live: Continuous MCP Schema Integrity Feed',
       link: 'https://actionguard.ai/index',
       description:
-        'Continuous zero-trust probing and dual-hash baseline monitoring enabled across 43+ Model Context Protocol servers.',
+        'Continuous zero-trust probing and cryptographic dual-hash baseline monitoring for Model Context Protocol (MCP) servers.',
       pubDate: new Date().toUTCString(),
       guid: 'initial_launch_2026',
     });
   }
 
-  const xml = renderRssFeedXml(items);
+  const distinctSlugs = new Set(
+    items.filter((i) => i.guid !== 'initial_launch_2026').map((i) => i.link),
+  );
+  const xml = renderRssFeedXml(items, distinctSlugs.size > 0 ? distinctSlugs.size : undefined);
   return new Response(xml, {
     headers: {
       'Content-Type': 'application/rss+xml; charset=utf-8',
@@ -665,7 +675,13 @@ app.post('/api/playground/analyze', async (c) => {
 app.post('/api/catalog/sync', async (c) => {
   const authErr = requireAdminAuth(c);
   if (authErr) return authErr;
-  const result = await syncCrawlerCatalog(c.env);
+  const body = await c.req
+    .json<{ limit?: number; maxProbes?: number; cursor?: string; search?: string }>()
+    .catch(() => ({}));
+  const result = await syncCrawlerCatalog(c.env, {
+    ...body,
+    persistReport: persistInspectionReport,
+  });
   return c.json(result);
 });
 
@@ -745,7 +761,7 @@ app.get('/server.json', (c) => {
     title: 'ActionGuard Protocol Inspector Agent',
     description:
       'Diff and poisoning detection for MCP servers: catch schema drift and prompt poisoning.',
-    version: '1.0.3',
+    version: '1.0.4',
     repository: {
       url: 'https://github.com/lsendel/actionguard',
       source: 'github',
@@ -772,7 +788,7 @@ app.get('/.well-known/agent-card.json', (c) => {
     name: 'ActionGuard Protocol Inspector Agent',
     description:
       'Diff and poisoning detection for MCP servers: catch schema drift and prompt poisoning.',
-    version: '1.0.3',
+    version: '1.0.4',
     documentationUrl: 'https://actionguard.ai/docs',
     provider: {
       organization: 'ActionGuard Protocol Inspector Agent',
@@ -1094,7 +1110,7 @@ function prepareSnapshotAndDriftStatements(
       db
         .prepare(
           `INSERT INTO snapshots (id, endpoint_id, protocol_version, server_version, schema_sha256, descriptions_sha256, tool_count, estimated_token_cost, lint_score, r2_payload_key)
-           VALUES (?, ?, '2024-11-05', '1.0.3', ?, ?, 0, 0, 0, ?)`,
+           VALUES (?, ?, '2024-11-05', '1.0.4', ?, ?, 0, 0, 0, ?)`,
         )
         .bind(
           fromSnapshotId,
@@ -1118,7 +1134,7 @@ function prepareSnapshotAndDriftStatements(
     db
       .prepare(
         `INSERT INTO snapshots (id, endpoint_id, protocol_version, server_version, schema_sha256, descriptions_sha256, tool_count, estimated_token_cost, lint_score, r2_payload_key)
-         VALUES (?, ?, '2024-11-05', '1.0.3', ?, ?, ?, ?, ?, ?)`,
+         VALUES (?, ?, '2024-11-05', '1.0.4', ?, ?, ?, ?, ?, ?)`,
       )
       .bind(
         toSnapshotId,
@@ -1658,7 +1674,7 @@ const handleMcpProtocol = async (c: Context<{ Bindings: Env }>) => {
         capabilities: { tools: {} },
         serverInfo: {
           name: 'actionguard-inspector',
-          version: '1.0.3',
+          version: '1.0.4',
         },
       },
     });
@@ -1825,11 +1841,24 @@ app.all('/v1/routing/proxy', async (c) => handleProxyRequest(c.req.raw, c.env));
 export async function runScheduledProbe(
   env: Env,
   ctx?: Pick<ExecutionContext, 'waitUntil'>,
-  options?: { fetchFn?: typeof fetch },
+  options?: { fetchFn?: typeof fetch; discoverFromRegistry?: boolean },
 ): Promise<void> {
   if (!env.actionguard_db) return;
 
   try {
+    if (options?.discoverFromRegistry) {
+      const letter = String.fromCharCode(97 + (Math.floor(Date.now() / 900_000) % 26));
+      const discoverTask = syncCrawlerCatalog(env, {
+        limit: 25,
+        maxProbes: 2,
+        search: letter,
+        fetchFn: options?.fetchFn,
+        persistReport: persistInspectionReport,
+      }).catch(() => null);
+      if (ctx) ctx.waitUntil(discoverTask);
+      else await discoverTask;
+    }
+
     const endpoints = await env.actionguard_db
       .prepare(
         `SELECT id, service_id, url, current_schema_sha256, current_descriptions_sha256
@@ -1992,6 +2021,6 @@ export default {
    * Probes active endpoints, detects schema drift, and updates D1 status.
    */
   async scheduled(_event: ScheduledEvent, env: Env, ctx: ExecutionContext): Promise<void> {
-    await runScheduledProbe(env, ctx);
+    await runScheduledProbe(env, ctx, { discoverFromRegistry: true });
   },
 };
