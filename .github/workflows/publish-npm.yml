@@ -46,6 +46,10 @@ jobs:
         env:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
         run: |
+          if [ -z "${NODE_AUTH_TOKEN:-}" ]; then
+            echo "::notice::NPM_TOKEN secret is not configured; skipping npm registry publish (composite GitHub Action bundle bin/action.cjs is built and verified)."
+            exit 0
+          fi
           pnpm config set //registry.npmjs.org/:_authToken "${NODE_AUTH_TOKEN}"
           pnpm --filter @actionguard/core publish --access public --no-git-checks --provenance
           pnpm --filter @actionguard/cli publish --access public --no-git-checks --provenance

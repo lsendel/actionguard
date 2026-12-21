@@ -705,7 +705,7 @@ app.get('/server.json', (c) => {
     title: 'ActionGuard Protocol Inspector Agent',
     description:
       'Diff and poisoning detection for MCP servers: catch schema drift and prompt poisoning.',
-    version: '1.0.0',
+    version: '1.0.1',
     repository: {
       url: 'https://github.com/lsendel/actionguard',
       source: 'github',
@@ -732,7 +732,7 @@ app.get('/.well-known/agent-card.json', (c) => {
     name: 'ActionGuard Protocol Inspector Agent',
     description:
       'Diff and poisoning detection for MCP servers: catch schema drift and prompt poisoning.',
-    version: '1.0.0',
+    version: '1.0.1',
     documentationUrl: 'https://actionguard.ai/docs',
     provider: {
       organization: 'ActionGuard Protocol Inspector Agent',
@@ -1471,7 +1471,7 @@ const handleMcpProtocol = async (c: Context<{ Bindings: Env }>) => {
         capabilities: { tools: {} },
         serverInfo: {
           name: 'actionguard-inspector',
-          version: '0.1.0',
+          version: '1.0.1',
         },
       },
     });

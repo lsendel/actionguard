@@ -1,6 +1,6 @@
 {
   "name": "@actionguard/core",
-  "version": "0.1.0",
+  "version": "1.0.1",
   "description": "Core dual-hash cryptographic verification, schema drift detection, linters, and manifest compilers for MCP servers and AI agents.",
   "type": "module",
   "main": "./dist/index.js",
