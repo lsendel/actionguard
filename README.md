@@ -3,7 +3,7 @@
 [![ActionGuard Verified](https://actionguard.ai/badge/actionguard.ai.svg)](https://actionguard.ai/servers/actionguard.ai)
 [![Glama Quality Score](https://glama.ai/mcp/servers/lsendel/actionguard/badges/score.svg)](https://glama.ai/mcp/servers/lsendel/actionguard)
 [![LightNow capabilities](https://lightnow.ai/badge/io.github.lsendel/actionguard)](https://lightnow.ai/servers/io.github.lsendel/actionguard)
-[![CI Tests](https://github.com/lsendel/actionguard/actions/workflows/publish-npm.yml/badge.svg)](https://github.com/lsendel/actionguard/actions)
+[![CI Tests](https://github.com/lsendel/actionguard/actions/workflows/ci.yml/badge.svg)](https://github.com/lsendel/actionguard/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](https://opensource.org/licenses/MIT)
 [![Edge: Cloudflare](https://img.shields.io/badge/Edge-Cloudflare%20Workers-orange.svg)](https://workers.cloudflare.com)
 
@@ -47,19 +47,13 @@ jobs:
 ---
 
 ### 2. Zero-Trust Runtime Gateway Proxy ("Cloudflare for MCP")
-Route agent tool calls through ActionGuard's edge firewall to terminate drifted tools with `HTTP 423 Locked`:
+Route agent tool calls through ActionGuard's edge firewall to terminate drifted or poisoned tools with `HTTP 423 Locked`:
 
 ```json
 {
   "mcpServers": {
-    "weather": {
-      "command": "npx",
-      "args": [
-        "-y",
-        "@modelcontextprotocol/server-weather",
-        "--proxy",
-        "https://actionguard.ai/proxy/v1?target=https%3A%2F%2Fapi.weather.com%2Fmcp&pin=a1b2c3d4..."
-      ]
+    "github": {
+      "url": "https://actionguard.ai/v1/proxy?target=https%3A%2F%2Fgithub.mcp.modelcontextprotocol.io%2Fmcp&pin=81d36f5215b689d6f100cfe77096fbe8d113c304c0dd8374d69a84678fb69415"
     }
   }
 }
@@ -109,7 +103,7 @@ client = httpx.Client(base_url=f"{GATEWAY}?target={TARGET}&pin={PIN}")
 
 ---
 
-### 3. Run as an MCP Server (Claude Desktop, Cursor, Glama)
+### 4. Run as an MCP Server (Claude Desktop, Cursor, Glama)
 
 You can run ActionGuard natively as a tool inside any MCP client:
 
@@ -138,7 +132,7 @@ You can run ActionGuard natively as a tool inside any MCP client:
 
 ---
 
-### 4. CLI Quick Run
+### 5. CLI Quick Run
 ```bash
 # Run 5-stage live protocol audit against any MCP or A2A endpoint
 npx @actionguard/cli inspect https://api.myservice.com/mcp
