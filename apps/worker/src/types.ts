@@ -6,4 +6,9 @@ export interface Env {
   STRIPE_SECRET_KEY?: string;
   ALLOW_TEST_CHECKOUT?: string;
   STRIPE_WEBHOOK_SECRET?: string;
+  ACTIONGUARD_VERSION?: {
+    id?: string;
+    tag?: string;
+    timestamp?: string;
+  };
 }
