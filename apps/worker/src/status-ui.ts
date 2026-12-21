@@ -12,21 +12,46 @@ export interface StatusServiceItem {
   last_checked_at?: string;
 }
 
+export interface RecentDriftItem {
+  service_slug: string;
+  display_name: string;
+  severity: string;
+  change_type: string;
+  detected_at: string;
+}
+
+export async function queryRecentListedDrifts(db: D1Database): Promise<RecentDriftItem[]> {
+  try {
+    const rows = await db
+      .prepare(
+        `SELECT s.slug as service_slug, s.display_name, d.severity, d.change_type, d.detected_at
+         FROM drift_events d
+         JOIN service_endpoints ep ON d.endpoint_id = ep.id
+         JOIN services s ON ep.service_id = s.id
+         WHERE s.listed = 1
+         ORDER BY d.detected_at DESC
+         LIMIT 10`,
+      )
+      .all<RecentDriftItem>();
+    return rows.results || [];
+  } catch {
+    return [];
+  }
+}
+
 export function renderStatusHtml(data: {
   services: StatusServiceItem[];
   totalServers: number;
   onlineCount: number;
   averageLatencyMs: number;
-  recentDrifts: Array<{
-    service_slug: string;
-    display_name: string;
-    severity: string;
-    change_type: string;
-    detected_at: string;
-  }>;
+  recentDrifts: RecentDriftItem[];
 }): string {
   const uptimePercent =
     data.totalServers > 0 ? ((data.onlineCount / data.totalServers) * 100).toFixed(1) : '100.0';
+  const metaScope =
+    data.totalServers > 0
+      ? `across ${data.totalServers} monitored Model Context Protocol (MCP) ${data.totalServers === 1 ? 'server' : 'servers'}`
+      : 'for monitored Model Context Protocol (MCP) servers';
 
   return `<!DOCTYPE html>
 <html lang="en">
@@ -34,7 +59,7 @@ export function renderStatusHtml(data: {
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>MCP Ecosystem Health &amp; Global Status | ActionGuard.ai</title>
-  <meta name="description" content="Real-time uptime, latency, and cryptographic schema integrity across 43+ Model Context Protocol (MCP) servers on Cloudflare edge.">
+  <meta name="description" content="Real-time uptime, latency, and cryptographic schema integrity ${metaScope} on Cloudflare edge.">
   <link rel="canonical" href="https://actionguard.ai/status" />
   <link rel="alternate" type="application/rss+xml" title="ActionGuard Schema Drift Feed" href="https://actionguard.ai/feed.xml" />
   <link rel="preconnect" href="https://fonts.googleapis.com">
@@ -218,6 +243,39 @@ export function renderStatusHtml(data: {
           .join('')}
       </tbody>
     </table>
+    ${
+      data.recentDrifts.length > 0
+        ? `
+    <h3 style="font-size:18px;font-weight:800;margin:36px 0 16px;">Recent Schema &amp; Prompt Drift Events (${data.recentDrifts.length})</h3>
+    <table class="status-table">
+      <thead>
+        <tr>
+          <th>Service</th>
+          <th>Change Type</th>
+          <th>Severity</th>
+          <th>Detected At</th>
+        </tr>
+      </thead>
+      <tbody>
+        ${data.recentDrifts
+          .map(
+            (d) => `
+        <tr>
+          <td>
+            <a href="/servers/${encodeURIComponent(d.service_slug)}" style="color:#fff;text-decoration:none;font-weight:700;">
+              ${escapeHtml(d.display_name)}
+            </a>
+          </td>
+          <td><code style="font-family:'JetBrains Mono',monospace;font-size:12px;color:#93c5fd;">${escapeHtml(d.change_type)}</code></td>
+          <td><span style="font-weight:700;color:${d.severity === 'breaking' ? '#f87171' : '#fbbf24'};">${escapeHtml(d.severity)}</span></td>
+          <td style="color:var(--text-muted);">${escapeHtml(d.detected_at)}</td>
+        </tr>`,
+          )
+          .join('')}
+      </tbody>
+    </table>`
+        : ''
+    }
   </main>
 
   <footer>

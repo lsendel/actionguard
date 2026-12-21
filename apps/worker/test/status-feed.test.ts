@@ -31,24 +31,53 @@ describe('Public Ecosystem Status & Global Feed', () => {
     expect(html).toContain('GitHub MCP Server');
     expect(html).toContain('38ms');
     expect(html).toContain('https://actionguard.ai/feed.xml');
+    expect(html).toContain('across 1 monitored Model Context Protocol (MCP) server');
+    expect(html).not.toContain('43+');
+  });
+
+  it('renders recent drift events table when drift events exist', () => {
+    const html = renderStatusHtml({
+      services: [],
+      totalServers: 0,
+      onlineCount: 0,
+      averageLatencyMs: 45,
+      recentDrifts: [
+        {
+          service_slug: 'tandem.ac',
+          display_name: 'Tandem Docs MCP',
+          severity: 'breaking',
+          change_type: 'schema_modified',
+          detected_at: '2026-12-21 23:50:00',
+        },
+      ],
+    });
+    expect(html).toContain('Recent Schema &amp; Prompt Drift Events (1)');
+    expect(html).toContain('Tandem Docs MCP');
+    expect(html).toContain('schema_modified');
+    expect(html).not.toContain('43+');
   });
 
   it('renders valid RSS 2.0 XML feed with channel metadata', () => {
-    const xml = renderRssFeedXml([
-      {
-        title: 'Schema Baseline: Filesystem MCP',
-        link: 'https://actionguard.ai/servers/filesystem-mcp',
-        description: 'Point-in-time schema fingerprint recorded.',
-        pubDate: new Date().toUTCString(),
-        guid: 'snap_123',
-      },
-    ]);
+    const xml = renderRssFeedXml(
+      [
+        {
+          title: 'Schema Baseline: Filesystem MCP',
+          link: 'https://actionguard.ai/servers/filesystem-mcp',
+          description: 'Point-in-time schema fingerprint recorded.',
+          pubDate: new Date().toUTCString(),
+          guid: 'snap_123',
+        },
+      ],
+      3,
+    );
 
     expect(xml).toContain('<?xml version="1.0" encoding="UTF-8"?>');
     expect(xml).toContain('<rss version="2.0"');
     expect(xml).toContain(
       '<title>ActionGuard &bull; MCP Ecosystem Schema Drift &amp; Integrity Feed</title>',
     );
+    expect(xml).toContain('across 3 monitored Model Context Protocol (MCP) servers.');
+    expect(xml).not.toContain('43+');
     expect(xml).toContain('Schema Baseline: Filesystem MCP');
     expect(xml).toContain('<guid isPermaLink="false">snap_123</guid>');
   });
