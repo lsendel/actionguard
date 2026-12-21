@@ -88,6 +88,50 @@ export async function verifyLiveReadback({
   return { status: lastStatus, version: lastVersion, redirectStatus: redirRes.status };
 }
 
+export async function resolveActiveDeployment({
+  wranglerBin,
+  cwd,
+  env,
+  expectedMessage,
+  run = execFileSync,
+  sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
+  maxAttempts = 5,
+}) {
+  let latest = null;
+  let latestMsg = '';
+  for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+    const deploymentsRaw = String(
+      run(wranglerBin, ['deployments', 'list', '-c', WRANGLER_CONFIG, '--json'], {
+        cwd,
+        env,
+        encoding: 'utf8',
+        stdio: ['ignore', 'pipe', 'pipe'],
+      }),
+    ).trim();
+    const deployments = JSON.parse(deploymentsRaw);
+    latest = Array.isArray(deployments) ? deployments[deployments.length - 1] : null;
+    latestMsg = String(latest?.annotations?.['workers/message'] ?? '').trim();
+    const hasVersion = Boolean(String(latest?.versions?.[0]?.version_id ?? '').trim());
+    if (hasVersion && (!latestMsg || latestMsg === expectedMessage)) {
+      break;
+    }
+    if (attempt < maxAttempts) {
+      await sleep(2000);
+    }
+  }
+
+  if (latestMsg && latestMsg !== expectedMessage) {
+    throw new Error(
+      `wrangler deployments list did not converge to "${expectedMessage}" (latest was "${latestMsg}")`,
+    );
+  }
+  const activeVersion = String(latest?.versions?.[0]?.version_id ?? '').trim();
+  if (!activeVersion) {
+    throw new Error('unable to read deployed Worker version_id from wrangler deployments list');
+  }
+  return { deploymentId: latest.id, activeVersion };
+}
+
 export async function runDeploy(
   args,
   {
@@ -140,20 +184,14 @@ export async function runDeploy(
     stdio: 'inherit',
   });
 
-  const deploymentsRaw = String(
-    run(wranglerBin, ['deployments', 'list', '-c', WRANGLER_CONFIG, '--json'], {
-      cwd: provenance.root,
-      env,
-      encoding: 'utf8',
-      stdio: ['ignore', 'pipe', 'pipe'],
-    }),
-  ).trim();
-  const deployments = JSON.parse(deploymentsRaw);
-  const latest = Array.isArray(deployments) ? deployments[deployments.length - 1] : null;
-  const activeVersion = String(latest?.versions?.[0]?.version_id ?? '').trim();
-  if (!activeVersion) {
-    throw new Error('unable to read deployed Worker version_id from wrangler deployments list');
-  }
+  const { deploymentId, activeVersion } = await resolveActiveDeployment({
+    wranglerBin,
+    cwd: provenance.root,
+    env,
+    expectedMessage: message,
+    run,
+    ...(sleep ? { sleep } : {}),
+  });
 
   const probe = await verifyLiveReadback({
     expectedVersion: activeVersion,
@@ -164,7 +202,7 @@ export async function runDeploy(
   const receipt = {
     ...provenance,
     mode,
-    deploymentId: latest.id,
+    deploymentId,
     versionId: activeVersion,
     checksVerified: checks.length,
     probe,

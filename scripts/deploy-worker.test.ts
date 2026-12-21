@@ -192,6 +192,75 @@ describe('ActionGuard production deploy provenance & readback guards', () => {
     expect(commands.some((c) => c.includes(`--message master ${SHA_A} PR #8`))).toBe(true);
   });
 
+  it('retries wrangler deployments list when Cloudflare API lags behind newly uploaded message', async () => {
+    const staleVersion = '11111111-aaaa-4bbb-8ccc-dddddddddddd';
+    const freshVersion = '22222222-aaaa-4bbb-8ccc-dddddddddddd';
+    let listCalls = 0;
+
+    const receipt = await runDeploy(['--deploy', '--expected-sha', SHA_A], {
+      check: () => ({
+        repository: 'lsendel/actionguard',
+        sha: SHA_A,
+        branch: 'master',
+        pullRequest: 9,
+        root: '/repo',
+      }),
+      ci: () => [
+        { id: 1, name: 'Lint, Test & Protocol Audit', status: 'completed', conclusion: 'success' },
+      ],
+      run: (_cmd: string, args: string[]) => {
+        if (args[0] === 'status') return '';
+        if (args[0] === 'deployments') {
+          listCalls += 1;
+          if (listCalls === 1) {
+            return JSON.stringify([
+              {
+                id: 'dep-old',
+                annotations: { 'workers/message': `master ${SHA_B} PR #8` },
+                versions: [{ version_id: staleVersion, percentage: 100 }],
+              },
+            ]);
+          }
+          return JSON.stringify([
+            {
+              id: 'dep-old',
+              annotations: { 'workers/message': `master ${SHA_B} PR #8` },
+              versions: [{ version_id: staleVersion, percentage: 100 }],
+            },
+            {
+              id: 'dep-new',
+              annotations: { 'workers/message': `master ${SHA_A} PR #9` },
+              versions: [{ version_id: freshVersion, percentage: 100 }],
+            },
+          ]);
+        }
+        return '';
+      },
+      fetchFn: async (input: string | URL | Request) => {
+        const url = String(input);
+        if (url.startsWith('https://action-guard.com/status')) {
+          return new Response(null, {
+            status: 301,
+            headers: {
+              location: 'https://actionguard.ai/status',
+              'x-actionguard-worker-version': freshVersion,
+            },
+          });
+        }
+        return new Response('OK', {
+          status: 200,
+          headers: { 'x-actionguard-worker-version': freshVersion },
+        });
+      },
+      sleep: async () => {},
+      log: () => {},
+    });
+
+    expect(listCalls).toBe(2);
+    expect(receipt.deploymentId).toBe('dep-new');
+    expect(receipt.versionId).toBe(freshVersion);
+  });
+
   it('locks deploy.yml permissions, typed confirmation, and cache-busted post-deploy probes', () => {
     const workflow = readFileSync(
       new URL('../.github/workflows/deploy.yml', import.meta.url),
