@@ -9,7 +9,9 @@
     "test": "vitest run",
     "test:watch": "vitest",
     "lint": "biome check .",
-    "lint:fix": "biome check --write ."
+    "lint:fix": "biome check --write .",
+    "guard:production": "node scripts/guard-production-provenance.mjs",
+    "deploy:production": "node scripts/deploy-worker.mjs"
   },
   "devDependencies": {
     "@biomejs/biome": "^1.9.4",

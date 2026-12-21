@@ -66,6 +66,15 @@ function createInternalFetcher(env: Env): typeof fetch {
 
 app.use('*', cors());
 
+// Stamp live Cloudflare Worker version UUID on every response (including 301 redirects)
+app.use('*', async (c, next) => {
+  await next();
+  const versionId = c.env?.ACTIONGUARD_VERSION?.id?.trim();
+  if (versionId) {
+    c.res.headers.set('x-actionguard-worker-version', versionId);
+  }
+});
+
 // Canonical 301 Redirect for www and companion domains
 app.use('*', async (c, next) => {
   const url = new URL(c.req.url);

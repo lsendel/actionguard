@@ -36,20 +36,21 @@ jobs:
       - name: Code Quality & Linting
         run: pnpm lint
 
-      - name: Run Vitest Suite
-        run: pnpm test
-
       - name: Build Packages & Bundles
         run: pnpm build
 
+      - name: Run Vitest Suite
+        run: pnpm test
+
       - name: Publish Packages to npm
         env:
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+          NPM_TOKEN_SECRET: ${{ secrets.NPM_TOKEN }}
         run: |
-          if [ -z "${NODE_AUTH_TOKEN:-}" ]; then
+          if [ -z "${NPM_TOKEN_SECRET:-}" ]; then
             echo "::notice::NPM_TOKEN secret is not configured; skipping npm registry publish (composite GitHub Action bundle bin/action.cjs is built and verified)."
             exit 0
           fi
+          export NODE_AUTH_TOKEN="${NPM_TOKEN_SECRET}"
           pnpm config set //registry.npmjs.org/:_authToken "${NODE_AUTH_TOKEN}"
           pnpm --filter @actionguard/core publish --access public --no-git-checks --provenance
           pnpm --filter @actionguard/cli publish --access public --no-git-checks --provenance

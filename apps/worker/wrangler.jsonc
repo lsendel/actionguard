@@ -42,5 +42,8 @@
   ],
   "observability": {
     "enabled": true
+  },
+  "version_metadata": {
+    "binding": "ACTIONGUARD_VERSION"
   }
 }
