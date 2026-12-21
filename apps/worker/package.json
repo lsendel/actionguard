@@ -1,6 +1,6 @@
 {
   "name": "@actionguard/worker",
-  "version": "1.0.1",
+  "version": "1.0.2",
   "type": "module",
   "scripts": {
     "dev": "wrangler dev",
@@ -10,7 +10,7 @@
   },
   "dependencies": {
     "@actionguard/core": "workspace:*",
-    "hono": "^4.7.2"
+    "hono": "^4.13.27"
   },
   "devDependencies": {
     "@cloudflare/workers-types": "^4.20250224.0",

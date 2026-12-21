@@ -152,7 +152,7 @@ export const ActionGuardManifestSchema = z.object({
             openWorldHint: z.boolean().optional(),
           })
           .optional(),
-        inputSchema: z.record(z.unknown()).default({ type: 'object' }),
+        inputSchema: z.record(z.string(), z.unknown()).default({ type: 'object' }),
         compliance: z.array(z.string()).optional(),
         examples: z.array(z.string()).optional(),
       }),
