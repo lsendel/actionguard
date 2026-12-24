@@ -19,9 +19,15 @@ import {
 } from './alerts.js';
 import { type BadgeStyle, renderBadgeSvg, renderShieldsJson } from './badges.js';
 import { renderConnectHtml } from './connect-ui.js';
-import { syncCrawlerCatalog } from './crawler.js';
+import { runScheduledRegistryDiscovery, syncCrawlerCatalog } from './crawler.js';
 import { renderDiffPage } from './diff-ui.js';
-import { type FeedItem, renderRssFeedXml } from './feed.js';
+import {
+  type FeedItem,
+  type TimestampedFeedItem,
+  normalizeSqliteUtc,
+  queryListedFeedDriftItems,
+  renderRssFeedXml,
+} from './feed.js';
 import { GUIDES, renderGuideHtml } from './guides.js';
 import { INDEXNOW_KEY, submitToIndexNow } from './indexnow.js';
 import { createNewApiKey } from './keys.js';
@@ -263,40 +269,48 @@ app.get('/status', async (c) => {
 
 // RSS 2.0 Schema Drift & Ecosystem Integrity Feed
 app.get('/feed.xml', async (c) => {
-  const items: FeedItem[] = [];
+  const datedItems: TimestampedFeedItem[] = [];
 
   if (c.env.actionguard_db) {
     try {
-      const snapshots = await c.env.actionguard_db
-        .prepare(
-          `SELECT snap.id, snap.observed_at, snap.schema_sha256, snap.tool_count, snap.lint_score,
-                  s.slug, s.display_name, s.canonical_domain
-           FROM snapshots snap
-           JOIN service_endpoints ep ON snap.endpoint_id = ep.id
-           JOIN services s ON ep.service_id = s.id
-           WHERE s.listed = 1
-           ORDER BY snap.observed_at DESC
-           LIMIT 25`,
-        )
-        .all<{
-          id: string;
-          observed_at: string;
-          schema_sha256: string;
-          tool_count: number;
-          lint_score: number;
-          slug: string;
-          display_name: string;
-          canonical_domain: string;
-        }>();
+      const [snapshots, driftItems] = await Promise.all([
+        c.env.actionguard_db
+          .prepare(
+            `SELECT snap.id, snap.observed_at, snap.schema_sha256, snap.tool_count, snap.lint_score,
+                    s.slug, s.display_name, s.canonical_domain
+             FROM snapshots snap
+             JOIN service_endpoints ep ON snap.endpoint_id = ep.id
+             JOIN services s ON ep.service_id = s.id
+             WHERE s.listed = 1
+             ORDER BY snap.observed_at DESC
+             LIMIT 25`,
+          )
+          .all<{
+            id: string;
+            observed_at: string;
+            schema_sha256: string;
+            tool_count: number;
+            lint_score: number;
+            slug: string;
+            display_name: string;
+            canonical_domain: string;
+          }>(),
+        queryListedFeedDriftItems(c.env.actionguard_db),
+      ]);
+
+      datedItems.push(...driftItems);
 
       if (snapshots.results) {
         for (const snap of snapshots.results) {
-          items.push({
+          const dt = normalizeSqliteUtc(snap.observed_at);
+          datedItems.push({
             title: `Schema Baseline: ${snap.display_name} (${snap.tool_count} tools)`,
             link: `https://actionguard.ai/servers/${snap.slug}`,
             description: `Point-in-time schema fingerprint recorded for ${snap.canonical_domain}. Schema SHA-256: ${snap.schema_sha256}. Security score: ${snap.lint_score}/100.`,
-            pubDate: new Date(snap.observed_at).toUTCString(),
+            pubDate: dt.toUTCString(),
             guid: snap.id.startsWith('snap_') ? snap.id : `snap_${snap.id}`,
+            sortMs: dt.getTime(),
+            isDrift: false,
           });
         }
       }
@@ -304,6 +318,16 @@ app.get('/feed.xml', async (c) => {
       // Fallback gracefully
     }
   }
+
+  datedItems.sort((a, b) => {
+    if (b.sortMs !== a.sortMs) return b.sortMs - a.sortMs;
+    if (a.isDrift !== b.isDrift) return a.isDrift ? -1 : 1;
+    return 0;
+  });
+
+  const items: FeedItem[] = datedItems
+    .slice(0, 30)
+    .map(({ sortMs: _s, isDrift: _d, ...rest }) => rest);
 
   // Fallback initial feed item if no snapshots exist yet
   if (items.length === 0) {
@@ -317,9 +341,7 @@ app.get('/feed.xml', async (c) => {
     });
   }
 
-  const distinctSlugs = new Set(
-    items.filter((i) => i.guid !== 'initial_launch_2026').map((i) => i.link),
-  );
+  const distinctSlugs = new Set(datedItems.map((i) => i.link));
   const xml = renderRssFeedXml(items, distinctSlugs.size > 0 ? distinctSlugs.size : undefined);
   return new Response(xml, {
     headers: {
@@ -761,7 +783,7 @@ app.get('/server.json', (c) => {
     title: 'ActionGuard Protocol Inspector Agent',
     description:
       'Diff and poisoning detection for MCP servers: catch schema drift and prompt poisoning.',
-    version: '1.0.4',
+    version: '1.0.5',
     repository: {
       url: 'https://github.com/lsendel/actionguard',
       source: 'github',
@@ -788,7 +810,7 @@ app.get('/.well-known/agent-card.json', (c) => {
     name: 'ActionGuard Protocol Inspector Agent',
     description:
       'Diff and poisoning detection for MCP servers: catch schema drift and prompt poisoning.',
-    version: '1.0.4',
+    version: '1.0.5',
     documentationUrl: 'https://actionguard.ai/docs',
     provider: {
       organization: 'ActionGuard Protocol Inspector Agent',
@@ -1110,7 +1132,7 @@ function prepareSnapshotAndDriftStatements(
       db
         .prepare(
           `INSERT INTO snapshots (id, endpoint_id, protocol_version, server_version, schema_sha256, descriptions_sha256, tool_count, estimated_token_cost, lint_score, r2_payload_key)
-           VALUES (?, ?, '2024-11-05', '1.0.4', ?, ?, 0, 0, 0, ?)`,
+           VALUES (?, ?, '2024-11-05', '1.0.5', ?, ?, 0, 0, 0, ?)`,
         )
         .bind(
           fromSnapshotId,
@@ -1134,7 +1156,7 @@ function prepareSnapshotAndDriftStatements(
     db
       .prepare(
         `INSERT INTO snapshots (id, endpoint_id, protocol_version, server_version, schema_sha256, descriptions_sha256, tool_count, estimated_token_cost, lint_score, r2_payload_key)
-         VALUES (?, ?, '2024-11-05', '1.0.4', ?, ?, ?, ?, ?, ?)`,
+         VALUES (?, ?, '2024-11-05', '1.0.5', ?, ?, ?, ?, ?, ?)`,
       )
       .bind(
         toSnapshotId,
@@ -1674,7 +1696,7 @@ const handleMcpProtocol = async (c: Context<{ Bindings: Env }>) => {
         capabilities: { tools: {} },
         serverInfo: {
           name: 'actionguard-inspector',
-          version: '1.0.4',
+          version: '1.0.5',
         },
       },
     });
@@ -1847,11 +1869,9 @@ export async function runScheduledProbe(
 
   try {
     if (options?.discoverFromRegistry) {
-      const letter = String.fromCharCode(97 + (Math.floor(Date.now() / 900_000) % 26));
-      const discoverTask = syncCrawlerCatalog(env, {
-        limit: 25,
-        maxProbes: 2,
-        search: letter,
+      const discoverTask = runScheduledRegistryDiscovery(env, {
+        limit: 40,
+        maxProbes: 3,
         fetchFn: options?.fetchFn,
         persistReport: persistInspectionReport,
       }).catch(() => null);

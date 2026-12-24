@@ -3,6 +3,7 @@ import { newServiceVisibility } from './owner-visibility.js';
 import type { Env } from './types.js';
 
 export const OFFICIAL_MCP_REGISTRY_URL = 'https://registry.modelcontextprotocol.io/v0/servers';
+export const REGISTRY_CURSOR_R2_KEY = 'state/registry-cursor.json';
 
 const FABRICATED_OR_LOCAL_HOST =
   /(?:^localhost$|\.local$|\.internal$|\.example$|\.invalid$|\.test$|\.mcp\.modelcontextprotocol\.io$|\.mcp\.io$|\.a2a\.agentic\.io$)/i;
@@ -159,7 +160,11 @@ export async function syncCrawlerCatalog(
   const registryUrl = new URL(OFFICIAL_MCP_REGISTRY_URL);
   registryUrl.searchParams.set('limit', String(limit));
   if (options.cursor) registryUrl.searchParams.set('cursor', options.cursor);
-  if (options.search) registryUrl.searchParams.set('search', options.search);
+  const trimmedSearch = (options.search ?? '').trim();
+  // Official MCP Registry requires >= 3 non-whitespace characters for `search` (otherwise HTTP 422)
+  if (trimmedSearch.length >= 3) {
+    registryUrl.searchParams.set('search', trimmedSearch);
+  }
 
   const res = await fetchFn(registryUrl.toString(), {
     headers: { Accept: 'application/json' },
@@ -192,7 +197,7 @@ export async function syncCrawlerCatalog(
 
     const existing = await env.actionguard_db
       .prepare(
-        `SELECT s.id, s.slug, s.display_name, s.canonical_domain, e.last_checked_at
+        `SELECT s.id, s.slug, s.display_name, s.canonical_domain, s.repository_url, e.last_checked_at
          FROM services s
          LEFT JOIN service_endpoints e ON e.service_id = s.id
          WHERE LOWER(s.canonical_domain) = ? OR s.slug = ?
@@ -204,11 +209,27 @@ export async function syncCrawlerCatalog(
         slug: string;
         display_name: string;
         canonical_domain: string;
+        repository_url: string | null;
         last_checked_at: string | null;
       }>();
 
-    // Skip domains already probed within the last 6 hours so subsequent runs advance cleanly
+    // Skip domains already probed within the last 6 hours so subsequent runs advance cleanly,
+    // while still backfilling Official MCP Registry title/repository metadata onto bare-domain rows.
     if (existing?.last_checked_at) {
+      if (
+        existing.display_name === existing.canonical_domain ||
+        (!existing.repository_url && candidate.repositoryUrl)
+      ) {
+        await env.actionguard_db
+          .prepare(
+            `UPDATE services
+             SET display_name = CASE WHEN display_name = canonical_domain THEN ? ELSE display_name END,
+                 repository_url = COALESCE(repository_url, ?)
+             WHERE id = ?`,
+          )
+          .bind(candidate.displayName, candidate.repositoryUrl, existing.id)
+          .run();
+      }
       const checkedMs = Date.parse(
         existing.last_checked_at.includes('T')
           ? existing.last_checked_at
@@ -283,4 +304,54 @@ export async function syncCrawlerCatalog(
     newSlugs,
     total: countRow?.count ?? synced,
   };
+}
+
+export async function runScheduledRegistryDiscovery(
+  env: Env,
+  options: Pick<
+    SyncCatalogOptions,
+    'limit' | 'maxProbes' | 'fetchFn' | 'inspectFn' | 'persistReport'
+  > = {},
+): Promise<SyncCatalogResult> {
+  let savedCursor: string | undefined;
+  if (env.actionguard_evidence) {
+    try {
+      const obj = await env.actionguard_evidence.get(REGISTRY_CURSOR_R2_KEY);
+      if (obj) {
+        const parsed = await obj.json<{ nextCursor?: string | null }>();
+        if (typeof parsed?.nextCursor === 'string' && parsed.nextCursor.trim().length > 0) {
+          savedCursor = parsed.nextCursor.trim();
+        }
+      }
+    } catch {
+      savedCursor = undefined;
+    }
+  }
+
+  const result = await syncCrawlerCatalog(env, {
+    limit: options.limit ?? 40,
+    maxProbes: options.maxProbes ?? 3,
+    cursor: savedCursor,
+    fetchFn: options.fetchFn,
+    inspectFn: options.inspectFn,
+    persistReport: options.persistReport,
+  });
+
+  if (env.actionguard_evidence) {
+    try {
+      await env.actionguard_evidence.put(
+        REGISTRY_CURSOR_R2_KEY,
+        JSON.stringify({
+          previousCursor: savedCursor ?? null,
+          nextCursor: result.nextCursor,
+          updatedAt: new Date().toISOString(),
+        }),
+        { httpMetadata: { contentType: 'application/json' } },
+      );
+    } catch {
+      // Non-fatal R2 cursor persistence error
+    }
+  }
+
+  return result;
 }

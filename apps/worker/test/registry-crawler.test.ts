@@ -3,7 +3,12 @@ import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import type { InspectionReport } from '@actionguard/core';
 import { describe, expect, it } from 'vitest';
-import { extractVerifiedCandidate, syncCrawlerCatalog } from '../src/crawler.js';
+import {
+  REGISTRY_CURSOR_R2_KEY,
+  extractVerifiedCandidate,
+  runScheduledRegistryDiscovery,
+  syncCrawlerCatalog,
+} from '../src/crawler.js';
 import worker, { persistInspectionReport } from '../src/index.js';
 import { queryRecentListedDrifts } from '../src/status-ui.js';
 import type { Env } from '../src/types.js';
@@ -275,7 +280,7 @@ describe('Official MCP Registry Importer & Public Feed/Status Truthfulness', () 
     expect(listedDrifts).toHaveLength(1);
     expect(listedDrifts[0].service_slug).toBe('tandem.ac');
 
-    // Verify /feed.xml has single snap_ prefix (never snap_snap_) and no hardcoded 43+
+    // Verify /feed.xml surfaces breaking drift_events for listed services, omits hidden owner fleet, and formats GUIDs cleanly
     const feedRes = await worker.fetch(
       new Request('https://actionguard.ai/feed.xml'),
       { actionguard_db: d1 } as Env,
@@ -283,8 +288,129 @@ describe('Official MCP Registry Importer & Public Feed/Status Truthfulness', () 
     );
     const feedXml = await feedRes.text();
     expect(feedXml).not.toContain('snap_snap_');
+    expect(feedXml).not.toContain('drift_drift_');
     expect(feedXml).not.toContain('43+');
+    expect(feedXml).not.toContain('mcp.families.care');
+    expect(feedXml).toContain('Breaking Schema Drift: Tandem Docs MCP (schema_modified)');
+    expect(feedXml).toContain('<guid isPermaLink="false">drift_');
     expect(feedXml).toContain('<guid isPermaLink="false">snap_');
+
+    db.close();
+  });
+
+  it('guards <3-char search against HTTP 422, advances R2 nextCursor across cron ticks, and enriches bare-domain titles', async () => {
+    const { db, d1 } = createSqliteD1();
+
+    // Pre-insert a recently checked bare-domain row (display_name === canonical_domain, repository_url === null)
+    await persistInspectionReport(
+      d1,
+      {
+        id: 'rep_bare',
+        targetDomain: 'compare.ac',
+        targetUrl: 'https://compare.ac/api/mcp',
+        inspectedAt: new Date().toISOString(),
+        score: { grade: 'B', numericalScore: 84, passCount: 4, warnCount: 1, failCount: 0 },
+        findings: [],
+        hashes: {
+          schema_sha256: '1'.repeat(64),
+          descriptions_sha256: '2'.repeat(64),
+          tool_count: 14,
+          calculated_at: new Date().toISOString(),
+        },
+        tools: [
+          { name: 'search_hvac', description: 'Search HVAC', inputSchema: { type: 'object' } },
+        ],
+        tokenCostEstimate: 80,
+        generatedArtifacts: {
+          mcpServerJson: '{}',
+          a2aAgentCardJson: '{}',
+          dnsAidRecords: '',
+          actionguardJson: '{}',
+          githubActionWorkflow: '',
+        },
+      },
+      false,
+    );
+
+    const requestedUrls: string[] = [];
+    const r2Store = new Map<string, string>();
+    const mockR2 = {
+      get: async (key: string) => {
+        const val = r2Store.get(key);
+        return val ? { json: async () => JSON.parse(val) } : null;
+      },
+      put: async (key: string, val: string) => {
+        r2Store.set(key, val);
+      },
+    } as unknown as R2Bucket;
+
+    const mockFetch: typeof fetch = async (input) => {
+      const u = String(input);
+      requestedUrls.push(u);
+      const parsed = new URL(u);
+      if (parsed.searchParams.get('cursor') === 'cursor_page_2') {
+        return new Response(
+          JSON.stringify({
+            servers: [],
+            metadata: {},
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        );
+      }
+      return new Response(
+        JSON.stringify({
+          servers: [
+            {
+              server: {
+                name: 'ac.compare/air-conditioners',
+                title: 'compare.ac Open HVAC Dataset',
+                repository: { url: 'https://github.com/compare-ac/mcp' },
+                remotes: [{ type: 'streamable-http', url: 'https://compare.ac/api/mcp' }],
+              },
+              _meta: { 'io.modelcontextprotocol.registry/official': { isLatest: true } },
+            },
+          ],
+          metadata: { nextCursor: 'cursor_page_2' },
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } },
+      );
+    };
+
+    // 1-char search is stripped so registry never returns HTTP 422
+    await syncCrawlerCatalog({ actionguard_db: d1 } as Env, {
+      search: 'a',
+      fetchFn: mockFetch,
+      persistReport: persistInspectionReport,
+    });
+    expect(new URL(requestedUrls[0]).searchParams.has('search')).toBe(false);
+
+    // Bare-domain row gets enriched with title + repo even within 6h cooldown (without burning probes)
+    const enriched = db
+      .prepare('SELECT display_name, repository_url FROM services WHERE slug=?')
+      .get('compare.ac');
+    expect(enriched).toEqual({
+      display_name: 'compare.ac Open HVAC Dataset',
+      repository_url: 'https://github.com/compare-ac/mcp',
+    });
+
+    // Tick 1: starts without cursor, saves cursor_page_2
+    await runScheduledRegistryDiscovery(
+      { actionguard_db: d1, actionguard_evidence: mockR2 } as Env,
+      { fetchFn: mockFetch, persistReport: persistInspectionReport },
+    );
+    expect(JSON.parse(r2Store.get(REGISTRY_CURSOR_R2_KEY) ?? '{}').nextCursor).toBe(
+      'cursor_page_2',
+    );
+
+    // Tick 2: uses cursor_page_2, reaches end (null), wraps back to null for next cycle
+    await runScheduledRegistryDiscovery(
+      { actionguard_db: d1, actionguard_evidence: mockR2 } as Env,
+      { fetchFn: mockFetch, persistReport: persistInspectionReport },
+    );
+    expect(new URL(requestedUrls[requestedUrls.length - 1]).searchParams.get('cursor')).toBe(
+      'cursor_page_2',
+    );
+    expect(JSON.parse(r2Store.get(REGISTRY_CURSOR_R2_KEY) ?? '{}').nextCursor).toBeNull();
 
     db.close();
   });
