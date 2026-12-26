@@ -1,4 +1,5 @@
 import { type InspectionReport, runInspection } from '@actionguard/core';
+import { INDEXNOW_HOST, submitToIndexNow } from './indexnow.js';
 import { newServiceVisibility } from './owner-visibility.js';
 import type { Env } from './types.js';
 
@@ -311,7 +312,7 @@ export async function runScheduledRegistryDiscovery(
   options: Pick<
     SyncCatalogOptions,
     'limit' | 'maxProbes' | 'fetchFn' | 'inspectFn' | 'persistReport'
-  > = {},
+  > & { notifyIndexNow?: boolean } = {},
 ): Promise<SyncCatalogResult> {
   let savedCursor: string | undefined;
   if (env.actionguard_evidence) {
@@ -351,6 +352,17 @@ export async function runScheduledRegistryDiscovery(
     } catch {
       // Non-fatal R2 cursor persistence error
     }
+  }
+
+  if (options.notifyIndexNow && result.newSlugs.length > 0) {
+    const newUrls = [
+      `https://${INDEXNOW_HOST}/index`,
+      `https://${INDEXNOW_HOST}/sitemap.xml`,
+      ...result.newSlugs.map(
+        (slug) => `https://${INDEXNOW_HOST}/servers/${encodeURIComponent(slug)}`,
+      ),
+    ];
+    await submitToIndexNow(env, newUrls).catch(() => null);
   }
 
   return result;

@@ -48,8 +48,8 @@ describe('Service visibility (listed flag, migration 0004)', () => {
   });
 
   it('filters the sitemap and IndexNow pings by listed = 1', () => {
-    expect(indexSrc).toContain('SELECT slug, created_at FROM services WHERE listed = 1 LIMIT 500');
-    expect(indexNowSrc).toContain('SELECT slug FROM services WHERE listed = 1 LIMIT 100');
+    expect(indexSrc).toContain('SELECT slug, created_at FROM services WHERE listed = 1 LIMIT 5000');
+    expect(indexNowSrc).toContain('SELECT slug FROM services WHERE listed = 1 LIMIT 2000');
   });
 
   it('filters routing resolve by listed = 1', () => {
