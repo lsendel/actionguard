@@ -46,7 +46,12 @@ import {
 } from './status-ui.js';
 import { createCheckoutSession, handleStripeWebhook, renderPricingSuccessHtml } from './stripe.js';
 import type { Env } from './types.js';
-import { renderHomepageHtml, renderIndexHtml, renderReportHtml } from './ui.js';
+import {
+  queryListedIndexPage,
+  renderHomepageHtml,
+  renderIndexHtml,
+  renderReportHtml,
+} from './ui.js';
 import { renderVerifyHtml } from './verify.js';
 import { serviceVisibility } from './visibility.js';
 
@@ -138,6 +143,32 @@ app.get('/', (c) => {
 
 // SSR Web UI: Public Reliability Index / Leaderboard
 app.get('/index', async (c) => {
+  const q = (c.req.query('q') ?? '').trim();
+  const gradeFilter = (c.req.query('grade') ?? '').trim();
+  const requestedPage = Math.max(Number.parseInt(c.req.query('page') ?? '1', 10) || 1, 1);
+
+  if (c.env.actionguard_db && (q || gradeFilter || requestedPage > 1)) {
+    try {
+      const paged = await queryListedIndexPage(c.env.actionguard_db, {
+        q,
+        grade: gradeFilter,
+        page: requestedPage,
+        pageSize: 100,
+      });
+      return c.html(
+        renderIndexHtml(paged.services, paged.totalCount, {
+          q: paged.q,
+          grade: paged.grade,
+          page: paged.page,
+          pageSize: paged.pageSize,
+          filteredCount: paged.filteredCount,
+        }),
+      );
+    } catch {
+      // Fall through to default index query
+    }
+  }
+
   let services: Array<{
     slug: string;
     display_name: string;
@@ -211,7 +242,43 @@ app.get('/index', async (c) => {
     }
   }
 
-  return c.html(renderIndexHtml(services, totalCount));
+  return c.html(
+    renderIndexHtml(services, totalCount, {
+      q: '',
+      grade: '',
+      page: 1,
+      pageSize: 100,
+      filteredCount: totalCount,
+    }),
+  );
+});
+
+// Public JSON Catalog Search & Pagination API
+app.get('/api/servers', async (c) => {
+  c.header('Access-Control-Allow-Origin', '*');
+  if (!c.env.actionguard_db) {
+    return c.json({ error: 'Database unavailable' }, 500);
+  }
+  const q = c.req.query('q') ?? '';
+  const grade = c.req.query('grade') ?? '';
+  const page = Number.parseInt(c.req.query('page') ?? '1', 10) || 1;
+  const pageSize = Number.parseInt(c.req.query('limit') ?? '50', 10) || 50;
+  const paged = await queryListedIndexPage(c.env.actionguard_db, {
+    q,
+    grade,
+    page,
+    pageSize,
+  });
+  return c.json({
+    totalCount: paged.totalCount,
+    filteredCount: paged.filteredCount,
+    page: paged.page,
+    pageSize: paged.pageSize,
+    totalPages: paged.totalPages,
+    query: paged.q,
+    grade: paged.grade,
+    servers: paged.services,
+  });
 });
 
 // Alias /leaderboard to /index
@@ -783,7 +850,7 @@ app.get('/server.json', (c) => {
     title: 'ActionGuard Protocol Inspector Agent',
     description:
       'Diff and poisoning detection for MCP servers: catch schema drift and prompt poisoning.',
-    version: '1.0.5',
+    version: '1.0.6',
     repository: {
       url: 'https://github.com/lsendel/actionguard',
       source: 'github',
@@ -810,7 +877,7 @@ app.get('/.well-known/agent-card.json', (c) => {
     name: 'ActionGuard Protocol Inspector Agent',
     description:
       'Diff and poisoning detection for MCP servers: catch schema drift and prompt poisoning.',
-    version: '1.0.5',
+    version: '1.0.6',
     documentationUrl: 'https://actionguard.ai/docs',
     provider: {
       organization: 'ActionGuard Protocol Inspector Agent',
@@ -1132,7 +1199,7 @@ function prepareSnapshotAndDriftStatements(
       db
         .prepare(
           `INSERT INTO snapshots (id, endpoint_id, protocol_version, server_version, schema_sha256, descriptions_sha256, tool_count, estimated_token_cost, lint_score, r2_payload_key)
-           VALUES (?, ?, '2024-11-05', '1.0.5', ?, ?, 0, 0, 0, ?)`,
+           VALUES (?, ?, '2024-11-05', '1.0.6', ?, ?, 0, 0, 0, ?)`,
         )
         .bind(
           fromSnapshotId,
@@ -1156,7 +1223,7 @@ function prepareSnapshotAndDriftStatements(
     db
       .prepare(
         `INSERT INTO snapshots (id, endpoint_id, protocol_version, server_version, schema_sha256, descriptions_sha256, tool_count, estimated_token_cost, lint_score, r2_payload_key)
-         VALUES (?, ?, '2024-11-05', '1.0.5', ?, ?, ?, ?, ?, ?)`,
+         VALUES (?, ?, '2024-11-05', '1.0.6', ?, ?, ?, ?, ?, ?)`,
       )
       .bind(
         toSnapshotId,
@@ -1696,7 +1763,7 @@ const handleMcpProtocol = async (c: Context<{ Bindings: Env }>) => {
         capabilities: { tools: {} },
         serverInfo: {
           name: 'actionguard-inspector',
-          version: '1.0.5',
+          version: '1.0.6',
         },
       },
     });
@@ -1871,7 +1938,7 @@ export async function runScheduledProbe(
     if (options?.discoverFromRegistry) {
       const discoverTask = runScheduledRegistryDiscovery(env, {
         limit: 40,
-        maxProbes: 3,
+        maxProbes: 2,
         fetchFn: options?.fetchFn,
         persistReport: persistInspectionReport,
       }).catch(() => null);
@@ -1885,7 +1952,7 @@ export async function runScheduledProbe(
          FROM service_endpoints
          WHERE is_active = 1
          ORDER BY last_checked_at ASC NULLS FIRST
-         LIMIT 5`,
+         LIMIT 12`,
       )
       .all<{
         id: string;
