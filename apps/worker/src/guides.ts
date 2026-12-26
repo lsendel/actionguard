@@ -322,7 +322,7 @@ export function renderGuideHtml(guide: GuideArticle): string {
 
   <main>
     <div class="breadcrumb">
-      <a href="/">Home</a> &rsaquo; <span>Documentation &amp; Protocols</span>
+      <a href="/">Home</a> &rsaquo; <a href="/docs">Documentation &amp; Protocols</a>
     </div>
 
     <h1>${escapeHtml(guide.headline)}</h1>
@@ -339,6 +339,115 @@ export function renderGuideHtml(guide: GuideArticle): string {
     </div>
   </main>
 
+  <footer>
+    ActionGuard.ai &bull; The Evidence Layer for Machine-Discoverable Services
+  </footer>
+</body>
+</html>`;
+}
+
+export function renderGuidesIndexHtml(): string {
+  const entries = Object.values(GUIDES);
+  return `<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Protocol &amp; Security Guides | ActionGuard.ai Documentation</title>
+  <meta name="description" content="Engineering guides for Model Context Protocol (MCP) schema drift prevention, prompt-injection defense, zero-trust edge proxying, A2A Agent Cards, and DNS-AID.">
+  <link rel="canonical" href="https://actionguard.ai/docs" />
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
+  <style>
+    :root {
+      --bg: #090d16;
+      --card-bg: #111827;
+      --border: #1f2937;
+      --text: #f9fafb;
+      --text-muted: #9ca3af;
+    }
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      background: var(--bg);
+      color: var(--text);
+      font-family: 'Plus Jakarta Sans', sans-serif;
+      min-height: 100vh;
+      display: flex;
+      flex-direction: column;
+    }
+    header {
+      padding: 20px 32px;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      border-bottom: 1px solid var(--border);
+    }
+    .logo { font-size: 20px; font-weight: 800; color: #fff; text-decoration: none; }
+    .logo span { background: linear-gradient(135deg, #3b82f6, #60a5fa); -webkit-background-clip: text; -webkit-text-fill-color: transparent; }
+    main {
+      flex: 1;
+      max-width: 960px;
+      margin: 0 auto;
+      padding: 48px 24px 80px;
+      width: 100%;
+    }
+    .guide-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(280px, 1fr));
+      gap: 18px;
+      margin-top: 32px;
+    }
+    .guide-card {
+      background: var(--card-bg);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 24px;
+      text-decoration: none;
+      color: inherit;
+      display: flex;
+      flex-direction: column;
+      justify-content: space-between;
+      gap: 14px;
+    }
+    .guide-card:hover { border-color: #3b82f6; }
+    footer {
+      border-top: 1px solid var(--border);
+      padding: 24px 32px;
+      text-align: center;
+      font-size: 13px;
+      color: var(--text-muted);
+    }
+  </style>
+</head>
+<body>
+  <header>
+    <a href="/" class="logo">Action<span>Guard</span>.ai</a>
+    <div style="display:flex;gap:16px;align-items:center;">
+      <a href="/index" style="color:var(--text-muted);text-decoration:none;font-size:14px;font-weight:600;">Reliability Index</a>
+      <a href="/status" style="color:var(--text-muted);text-decoration:none;font-size:14px;font-weight:600;">Ecosystem Status</a>
+      <a href="/" style="background:#2563eb;color:#fff;padding:8px 16px;border-radius:8px;font-size:13px;font-weight:600;text-decoration:none;">Inspect Endpoint</a>
+    </div>
+  </header>
+  <main>
+    <h1 style="font-size:36px;font-weight:800;letter-spacing:-1px;margin-bottom:10px;">Protocol &amp; Security Guides</h1>
+    <p style="font-size:16px;color:var(--text-muted);">Reference architecture, CI/CD drift gates, and specification guides for MCP, A2A, and DNS-AID.</p>
+    <div class="guide-grid">
+      ${entries
+        .map(
+          (g) => `
+      <a href="/docs/${encodeURIComponent(g.slug)}" class="guide-card">
+        <div>
+          <div style="font-size:12px;color:#60a5fa;font-weight:700;margin-bottom:8px;">${escapeHtml(g.readingTime)} &bull; ${escapeHtml(g.updatedAt)}</div>
+          <h2 style="font-size:18px;font-weight:700;color:#fff;margin-bottom:10px;line-height:1.35;">${escapeHtml(g.title)}</h2>
+          <p style="font-size:14px;color:var(--text-muted);line-height:1.55;">${escapeHtml(g.description)}</p>
+        </div>
+        <span style="font-size:13px;font-weight:700;color:#93c5fd;">Read Guide &rarr;</span>
+      </a>`,
+        )
+        .join('')}
+    </div>
+  </main>
   <footer>
     ActionGuard.ai &bull; The Evidence Layer for Machine-Discoverable Services
   </footer>

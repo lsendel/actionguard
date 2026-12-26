@@ -12,7 +12,9 @@ Sitemap: https://actionguard.ai/sitemap.xml
 `;
 }
 
-export function renderSitemapXml(services: Array<{ slug: string; created_at: string }>): string {
+export function renderSitemapXml(
+  services: Array<{ slug: string; created_at: string; last_checked_at?: string | null }>,
+): string {
   const staticUrls = [
     { loc: 'https://actionguard.ai/', priority: '1.0', changefreq: 'daily' },
     { loc: 'https://actionguard.ai/index', priority: '0.9', changefreq: 'hourly' },
@@ -22,6 +24,7 @@ export function renderSitemapXml(services: Array<{ slug: string; created_at: str
     { loc: 'https://actionguard.ai/pricing', priority: '0.9', changefreq: 'weekly' },
     { loc: 'https://actionguard.ai/playground', priority: '0.9', changefreq: 'daily' },
     { loc: 'https://actionguard.ai/verify', priority: '0.8', changefreq: 'weekly' },
+    { loc: 'https://actionguard.ai/docs', priority: '0.8', changefreq: 'weekly' },
     { loc: 'https://actionguard.ai/docs/mcp-schema-drift', priority: '0.8', changefreq: 'weekly' },
     {
       loc: 'https://actionguard.ai/docs/zero-trust-proxy',
@@ -53,8 +56,13 @@ export function renderSitemapXml(services: Array<{ slug: string; created_at: str
   }
 
   for (const s of services) {
+    const rawTs = s.last_checked_at || s.created_at || '';
+    const isoMatch = /^(\d{4}-\d{2}-\d{2})/.exec(rawTs);
     xml += '  <url>\n';
     xml += `    <loc>https://actionguard.ai/servers/${encodeURIComponent(s.slug)}</loc>\n`;
+    if (isoMatch) {
+      xml += `    <lastmod>${isoMatch[1]}</lastmod>\n`;
+    }
     xml += '    <changefreq>daily</changefreq>\n';
     xml += '    <priority>0.7</priority>\n';
     xml += '  </url>\n';
@@ -93,13 +101,17 @@ export function generateServerJsonLd(service: {
   display_name: string;
   canonical_domain: string;
   overall_grade: string;
+  repository_url?: string;
 }): string {
+  const repoUrl = service.repository_url?.startsWith('https://')
+    ? service.repository_url
+    : `https://${service.canonical_domain}`;
   const jsonLd = {
     '@context': 'https://schema.org',
     '@type': 'SoftwareSourceCode',
     name: `${service.display_name} MCP Server`,
     description: `Health status, schema verification, and latency benchmarks for ${service.display_name} (${service.canonical_domain}).`,
-    codeRepository: `https://${service.canonical_domain}`,
+    codeRepository: repoUrl,
     programmingLanguage: 'JSON-RPC 2.0',
   };
   return JSON.stringify(jsonLd);

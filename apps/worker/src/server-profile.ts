@@ -178,6 +178,7 @@ export function renderServerProfileHtml(service: {
     display_name: service.display_name,
     canonical_domain: service.canonical_domain,
     overall_grade: displayGrade,
+    repository_url: service.repository_url,
   });
 
   return `<!DOCTYPE html>

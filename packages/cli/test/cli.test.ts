@@ -104,6 +104,7 @@ describe('ActionGuard CLI', () => {
     expect(toolsRes.id).toBe(2);
     expect(toolsRes.result.tools.some((t) => t.name === 'actionguard_inspect')).toBe(true);
     expect(toolsRes.result.tools.some((t) => t.name === 'actionguard_check_drift')).toBe(true);
+    expect(toolsRes.result.tools.some((t) => t.name === 'actionguard_search_servers')).toBe(true);
 
     const pingRes = JSON.parse(lines[2]) as { id: number; result: Record<string, unknown> };
     expect(pingRes.id).toBe(3);

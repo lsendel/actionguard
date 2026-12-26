@@ -28,7 +28,7 @@ import {
   queryListedFeedDriftItems,
   renderRssFeedXml,
 } from './feed.js';
-import { GUIDES, renderGuideHtml } from './guides.js';
+import { GUIDES, renderGuideHtml, renderGuidesIndexHtml } from './guides.js';
 import { INDEXNOW_KEY, submitToIndexNow } from './indexnow.js';
 import { createNewApiKey } from './keys.js';
 import { renderOgCardSvg } from './og.js';
@@ -36,6 +36,7 @@ import { newServiceVisibility, validateOwnerMarker } from './owner-visibility.js
 import { renderPlaygroundHtml } from './playground-ui.js';
 import { renderPricingHtml } from './pricing-ui.js';
 import { handleProxyRequest } from './proxy.js';
+import { resolveTrustedServers } from './routing.js';
 import { renderRobotsTxt, renderSitemapXml } from './seo.js';
 import { renderServerProfileHtml } from './server-profile.js';
 import {
@@ -281,8 +282,10 @@ app.get('/api/servers', async (c) => {
   });
 });
 
-// Alias /leaderboard to /index
+// Alias /leaderboard and /servers to /index
 app.get('/leaderboard', (c) => c.redirect('/index', 301));
+app.get('/servers', (c) => c.redirect('/index', 301));
+app.get('/servers/', (c) => c.redirect('/index', 301));
 
 // Public Ecosystem Status Dashboard
 app.get('/status', async (c) => {
@@ -431,7 +434,7 @@ app.get('/sitemap.xml', async (c) => {
   if (c.env.actionguard_db) {
     try {
       const rows = await c.env.actionguard_db
-        .prepare('SELECT slug, created_at FROM services WHERE listed = 1 LIMIT 500')
+        .prepare('SELECT slug, created_at FROM services WHERE listed = 1 LIMIT 5000')
         .all<{ slug: string; created_at: string }>();
       services = rows.results || [];
     } catch {
@@ -666,12 +669,17 @@ app.get('/api/servers/:slug/changelog', async (c) => {
   });
 });
 
-// High-Intent Developer Protocol Guides (/docs/:slug)
+// High-Intent Developer Protocol Guides (/docs & /docs/:slug)
+app.get('/docs', (c) => {
+  return c.html(renderGuidesIndexHtml());
+});
+app.get('/docs/', (c) => c.redirect('/docs', 301));
+
 app.get('/docs/:slug', (c) => {
   const slug = c.req.param('slug');
   const guide = GUIDES[slug];
   if (!guide) {
-    return c.redirect('/index', 301);
+    return c.redirect('/docs', 301);
   }
   return c.html(renderGuideHtml(guide));
 });
@@ -850,7 +858,7 @@ app.get('/server.json', (c) => {
     title: 'ActionGuard Protocol Inspector Agent',
     description:
       'Diff and poisoning detection for MCP servers: catch schema drift and prompt poisoning.',
-    version: '1.0.6',
+    version: '1.0.7',
     repository: {
       url: 'https://github.com/lsendel/actionguard',
       source: 'github',
@@ -877,7 +885,7 @@ app.get('/.well-known/agent-card.json', (c) => {
     name: 'ActionGuard Protocol Inspector Agent',
     description:
       'Diff and poisoning detection for MCP servers: catch schema drift and prompt poisoning.',
-    version: '1.0.6',
+    version: '1.0.7',
     documentationUrl: 'https://actionguard.ai/docs',
     provider: {
       organization: 'ActionGuard Protocol Inspector Agent',
@@ -1199,7 +1207,7 @@ function prepareSnapshotAndDriftStatements(
       db
         .prepare(
           `INSERT INTO snapshots (id, endpoint_id, protocol_version, server_version, schema_sha256, descriptions_sha256, tool_count, estimated_token_cost, lint_score, r2_payload_key)
-           VALUES (?, ?, '2024-11-05', '1.0.6', ?, ?, 0, 0, 0, ?)`,
+           VALUES (?, ?, '2024-11-05', '1.0.7', ?, ?, 0, 0, 0, ?)`,
         )
         .bind(
           fromSnapshotId,
@@ -1223,7 +1231,7 @@ function prepareSnapshotAndDriftStatements(
     db
       .prepare(
         `INSERT INTO snapshots (id, endpoint_id, protocol_version, server_version, schema_sha256, descriptions_sha256, tool_count, estimated_token_cost, lint_score, r2_payload_key)
-         VALUES (?, ?, '2024-11-05', '1.0.6', ?, ?, ?, ?, ?, ?)`,
+         VALUES (?, ?, '2024-11-05', '1.0.7', ?, ?, ?, ?, ?, ?)`,
       )
       .bind(
         toSnapshotId,
@@ -1699,9 +1707,44 @@ app.get('/og/:target', async (c) => {
 });
 
 // Trust-Aware Routing API (Model 3 & 5 Integration)
-app.post('/v1/routing/resolve', async (c) => {
+const handleRoutingResolve = async (c: Context<{ Bindings: Env }>) => {
+  c.header('Access-Control-Allow-Origin', '*');
   if (!c.env.actionguard_db) {
     return c.json({ error: 'Database unavailable' }, 500);
+  }
+
+  let bodyOpts: { query?: string; q?: string; grade?: string; limit?: number } = {};
+  if (c.req.method === 'POST') {
+    bodyOpts =
+      (await c.req
+        .json<{ query?: string; q?: string; grade?: string; limit?: number }>()
+        .catch(() => ({}))) ?? {};
+  }
+
+  const query = (
+    c.req.query('q') ??
+    c.req.query('query') ??
+    bodyOpts.query ??
+    bodyOpts.q ??
+    ''
+  ).trim();
+  const grade = (c.req.query('grade') ?? bodyOpts.grade ?? '').trim();
+  const rawLimit = c.req.query('limit')
+    ? Number.parseInt(c.req.query('limit') ?? '', 10)
+    : bodyOpts.limit;
+
+  if (query || grade || typeof rawLimit === 'number') {
+    const matches = await resolveTrustedServers(c.env.actionguard_db, {
+      query,
+      grade,
+      limit: rawLimit,
+    });
+    return c.json({
+      timestamp: new Date().toISOString(),
+      query: query || undefined,
+      grade: grade || undefined,
+      matches,
+    });
   }
 
   const services = await c.env.actionguard_db
@@ -1718,7 +1761,10 @@ app.post('/v1/routing/resolve', async (c) => {
     timestamp: new Date().toISOString(),
     matches: services.results || [],
   });
-});
+};
+
+app.get('/v1/routing/resolve', handleRoutingResolve);
+app.post('/v1/routing/resolve', handleRoutingResolve);
 
 // Streamable HTTP / JSON-RPC 2.0 MCP Protocol Endpoint
 const handleMcpProtocol = async (c: Context<{ Bindings: Env }>) => {
@@ -1763,7 +1809,7 @@ const handleMcpProtocol = async (c: Context<{ Bindings: Env }>) => {
         capabilities: { tools: {} },
         serverInfo: {
           name: 'actionguard-inspector',
-          version: '1.0.6',
+          version: '1.0.7',
         },
       },
     });
@@ -1818,6 +1864,32 @@ const handleMcpProtocol = async (c: Context<{ Bindings: Env }>) => {
                 },
               },
               required: ['url', 'pinnedSchemaHash'],
+            },
+            annotations: {
+              readOnlyHint: true,
+            },
+          },
+          {
+            name: 'actionguard_search_servers',
+            description:
+              'Search ActionGuard verified MCP servers by keyword or reliability grade and retrieve their live endpoint URLs and pinned SHA-256 hashes.',
+            inputSchema: {
+              type: 'object',
+              properties: {
+                query: {
+                  type: 'string',
+                  description: 'Optional keyword matching server name, domain, or slug',
+                },
+                grade: {
+                  type: 'string',
+                  description:
+                    'Optional filter: "A+", "A", "B", "C", "D", "verified" (Domain Verified), or "all"',
+                },
+                limit: {
+                  type: 'number',
+                  description: 'Maximum results to return (1 to 50, default 10)',
+                },
+              },
             },
             annotations: {
               readOnlyHint: true,
@@ -1898,6 +1970,42 @@ const handleMcpProtocol = async (c: Context<{ Bindings: Env }>) => {
       }
     }
 
+    if (toolName === 'actionguard_search_servers') {
+      if (!c.env.actionguard_db) {
+        return c.json({
+          jsonrpc: '2.0',
+          id,
+          error: { code: -32603, message: 'Database unavailable' },
+        });
+      }
+      try {
+        const matches = await resolveTrustedServers(c.env.actionguard_db, {
+          query: typeof toolArgs.query === 'string' ? toolArgs.query : undefined,
+          grade: typeof toolArgs.grade === 'string' ? toolArgs.grade : undefined,
+          limit: typeof toolArgs.limit === 'number' ? toolArgs.limit : undefined,
+        });
+        return c.json({
+          jsonrpc: '2.0',
+          id,
+          result: {
+            content: [
+              {
+                type: 'text',
+                text: JSON.stringify({ count: matches.length, matches }, null, 2),
+              },
+            ],
+          },
+        });
+      } catch (err: unknown) {
+        const msg = err instanceof Error ? err.message : String(err);
+        return c.json({
+          jsonrpc: '2.0',
+          id,
+          error: { code: -32603, message: msg || 'Catalog search failed' },
+        });
+      }
+    }
+
     return c.json({
       jsonrpc: '2.0',
       id,
@@ -1941,6 +2049,7 @@ export async function runScheduledProbe(
         maxProbes: 2,
         fetchFn: options?.fetchFn,
         persistReport: persistInspectionReport,
+        notifyIndexNow: true,
       }).catch(() => null);
       if (ctx) ctx.waitUntil(discoverTask);
       else await discoverTask;

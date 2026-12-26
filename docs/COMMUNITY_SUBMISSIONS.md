@@ -110,7 +110,7 @@ Add ActionGuard: Diff & poisoning detection for MCP servers
 > - **CI Schema Gate:** A composite GitHub Action (`lsendel/actionguard@v1`) lets downstream agent developers pin their upstream MCP servers in CI. If the remote schema or descriptions drift, the CI gate fails with the exact diff.
 > - **Public Index & Telemetry:** We run live edge inspections from Cloudflare Workers checking protocol handshakes, OAuth 2.1 RFC 9470 compliance, context token footprints, and emerging DNS-AID discovery drafts.
 >
-> We're dogfooding this across our own production MCP endpoints (including LLM Boost's `@llmrank.app/mcp`).
+> We're dogfooding this across 140+ live public MCP endpoints from the Official MCP Registry (including ActionGuard's own `https://actionguard.ai/mcp`).
 >
 > Would love your feedback on the dual-hash approach and what checks you'd like to see in agent CI pipelines.
 

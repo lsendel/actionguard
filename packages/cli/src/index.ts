@@ -43,8 +43,8 @@ function printHelp(): void {
   npx actionguard init
   npx actionguard inspect https://example.com/mcp
   npx actionguard compile ./actionguard.json
-  npx actionguard check https://mcp.llmrank.app/v1/mcp --pin 4f53cda18c2b...
-  npx actionguard check https://api.where.care/mcp --pin 4f53cda18c2b... --format sarif
+  npx actionguard check https://actionguard.ai/mcp --pin 4f53cda18c2b...
+  npx actionguard check https://api.example.com/mcp --pin 4f53cda18c2b... --format sarif
   npx actionguard mcp
 `);
 }
@@ -557,7 +557,7 @@ async function handleMcpStdio(): Promise<void> {
             },
             serverInfo: {
               name: 'actionguard-inspector',
-              version: '1.0.6',
+              version: '1.0.7',
             },
           },
         });
@@ -611,6 +611,32 @@ async function handleMcpStdio(): Promise<void> {
                   readOnlyHint: true,
                 },
               },
+              {
+                name: 'actionguard_search_servers',
+                description:
+                  'Search ActionGuard verified MCP servers by keyword or reliability grade and retrieve their live endpoint URLs and pinned SHA-256 hashes.',
+                inputSchema: {
+                  type: 'object',
+                  properties: {
+                    query: {
+                      type: 'string',
+                      description: 'Optional keyword matching server name, domain, or slug',
+                    },
+                    grade: {
+                      type: 'string',
+                      description:
+                        'Optional filter: "A+", "A", "B", "C", "D", "verified" (Domain Verified), or "all"',
+                    },
+                    limit: {
+                      type: 'number',
+                      description: 'Maximum results to return (1 to 50, default 10)',
+                    },
+                  },
+                },
+                annotations: {
+                  readOnlyHint: true,
+                },
+              },
             ],
           },
         });
@@ -654,6 +680,34 @@ async function handleMcpStdio(): Promise<void> {
                     null,
                     2,
                   ),
+                },
+              ],
+            },
+          });
+        } else if (toolName === 'actionguard_search_servers') {
+          const resolveUrl = new URL('https://actionguard.ai/v1/routing/resolve');
+          if (typeof toolArgs.query === 'string' && toolArgs.query.trim()) {
+            resolveUrl.searchParams.set('q', toolArgs.query.trim());
+          }
+          if (typeof toolArgs.grade === 'string' && toolArgs.grade.trim()) {
+            resolveUrl.searchParams.set('grade', toolArgs.grade.trim());
+          }
+          if (typeof toolArgs.limit === 'number') {
+            resolveUrl.searchParams.set('limit', String(toolArgs.limit));
+          }
+          const res = await fetch(resolveUrl.toString());
+          if (!res.ok) {
+            throw new Error(`Catalog search failed with HTTP ${res.status}`);
+          }
+          const data = await res.json();
+          sendResponse({
+            jsonrpc: '2.0',
+            id,
+            result: {
+              content: [
+                {
+                  type: 'text',
+                  text: JSON.stringify(data, null, 2),
                 },
               ],
             },
