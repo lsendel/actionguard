@@ -1,11 +1,73 @@
+export interface FeaturedLiveDrift {
+  service_slug: string;
+  display_name: string;
+  from_snapshot_id: string;
+  to_snapshot_id: string;
+  from_tool_count: number;
+  to_tool_count: number;
+  severity: string;
+  change_type: string;
+  detected_at: string;
+}
+
+export async function queryFeaturedDiffShowcase(db?: D1Database): Promise<FeaturedLiveDrift[]> {
+  if (!db) return [];
+  try {
+    const rows = await db
+      .prepare(
+        `SELECT s.slug as service_slug, s.display_name,
+                d.from_snapshot_id, d.to_snapshot_id,
+                f.tool_count as from_tool_count, t.tool_count as to_tool_count,
+                d.severity, d.change_type, d.detected_at
+         FROM drift_events d
+         JOIN service_endpoints ep ON d.endpoint_id = ep.id
+         JOIN services s ON ep.service_id = s.id
+         JOIN snapshots f ON d.from_snapshot_id = f.id
+         JOIN snapshots t ON d.to_snapshot_id = t.id
+         WHERE s.listed = 1
+           AND f.r2_payload_key IS NOT NULL AND f.r2_payload_key != ''
+           AND t.r2_payload_key IS NOT NULL AND t.r2_payload_key != ''
+         ORDER BY d.detected_at DESC
+         LIMIT 18`,
+      )
+      .all<FeaturedLiveDrift>();
+    const seen = new Set<string>();
+    const unique: FeaturedLiveDrift[] = [];
+    for (const row of rows.results || []) {
+      if (seen.has(row.service_slug)) continue;
+      seen.add(row.service_slug);
+      unique.push(row);
+      if (unique.length >= 6) break;
+    }
+    return unique;
+  } catch {
+    return [];
+  }
+}
+
 export function renderDiffPage(
   serverSlug?: string,
   fromSnapId?: string,
   toSnapId?: string,
+  featuredDrifts: FeaturedLiveDrift[] = [],
 ): string {
   const safeSlug = escapeAttr(serverSlug ?? '');
-  const safeFrom = escapeAttr(fromSnapId ?? '');
-  const safeTo = escapeAttr(toSnapId ?? '');
+  const liveDriftBarHtml =
+    featuredDrifts.length > 0
+      ? `<div class="demo-bar" style="margin-top: 0.85rem;">
+        <span style="align-self: center; font-size: 0.82rem; color: #34d399; font-weight: 600;">⚡ Live R2 Ecosystem Drifts:</span>
+        ${featuredDrifts
+          .map((d) => {
+            const href = `/diff?server=${encodeURIComponent(d.service_slug)}&from=${encodeURIComponent(d.from_snapshot_id)}&to=${encodeURIComponent(d.to_snapshot_id)}`;
+            const countLabel =
+              d.from_tool_count !== d.to_tool_count
+                ? `${d.from_tool_count}→${d.to_tool_count} tools`
+                : `${d.to_tool_count} tools`;
+            return `<a class="demo-btn" style="text-decoration:none;border-color:rgba(16,185,129,0.35);color:#a7f3d0;" href="${escapeAttr(href)}" onclick="return loadLiveDrift(${escapeAttr(JSON.stringify(d.service_slug))}, ${escapeAttr(JSON.stringify(d.from_snapshot_id))}, ${escapeAttr(JSON.stringify(d.to_snapshot_id))});">${escapeAttr(d.display_name)} (${escapeAttr(countLabel)})</a>`;
+          })
+          .join('')}
+      </div>`
+      : '';
   return `<!DOCTYPE html>
 <html lang="en">
 <head>
@@ -291,6 +353,7 @@ export function renderDiffPage(
         <button class="demo-btn" onclick="loadDemo(2)">Silent Tool Poisoning</button>
         <button class="demo-btn" onclick="loadDemo(3)">Clean Backward-Compatible</button>
       </div>
+      ${liveDriftBarHtml}
     </div>
 
     <div class="card" style="margin-bottom: 1.5rem;">
@@ -304,6 +367,7 @@ export function renderDiffPage(
           <select id="from-snap-select" style="display:none;background:#030712;border:1px solid rgba(255,255,255,0.12);color:#93c5fd;padding:7px 10px;border-radius:8px;font-size:0.8rem;font-family:var(--font-mono);"></select>
           <select id="to-snap-select" style="display:none;background:#030712;border:1px solid rgba(255,255,255,0.12);color:#d8b4fe;padding:7px 10px;border-radius:8px;font-size:0.8rem;font-family:var(--font-mono);"></select>
           <button id="compare-snaps-btn" class="demo-btn" style="display:none;border-color:#3b82f6;color:#93c5fd;" onclick="compareSelectedSnapshots()">Compare Snapshots &rarr;</button>
+          <a id="profile-link-btn" class="demo-btn" style="display:none;text-decoration:none;color:#60a5fa;" href="/index">View Profile &rarr;</a>
         </div>
       </div>
       <div id="snapshot-loader-status" style="display:none;margin-top:10px;font-size:0.85rem;color:var(--text-muted);"></div>
@@ -625,9 +689,17 @@ export function renderDiffPage(
     }
 
     const INITIAL_SLUG = ${JSON.stringify(serverSlug ?? '')};
-    const INITIAL_FROM = ${JSON.stringify(fromSnapId ?? '')};
-    const INITIAL_TO = ${JSON.stringify(toSnapId ?? '')};
+    let activeFromOverride = ${JSON.stringify(fromSnapId ?? '')};
+    let activeToOverride = ${JSON.stringify(toSnapId ?? '')};
     let loadedChangelog = null;
+
+    function loadLiveDrift(slug, fromId, toId) {
+      document.getElementById('server-slug-input').value = slug;
+      activeFromOverride = fromId;
+      activeToOverride = toId;
+      fetchServerChangelog(true);
+      return false;
+    }
 
     async function fetchServerChangelog(autoCompare = false) {
       const slug = document.getElementById('server-slug-input').value.trim();
@@ -635,6 +707,7 @@ export function renderDiffPage(
       const fromSel = document.getElementById('from-snap-select');
       const toSel = document.getElementById('to-snap-select');
       const cmpBtn = document.getElementById('compare-snaps-btn');
+      const profileBtn = document.getElementById('profile-link-btn');
       if (!slug) return;
 
       statusEl.style.display = 'block';
@@ -647,6 +720,7 @@ export function renderDiffPage(
           fromSel.style.display = 'none';
           toSel.style.display = 'none';
           cmpBtn.style.display = 'none';
+          profileBtn.style.display = 'none';
           return;
         }
         const data = await res.json();
@@ -665,16 +739,21 @@ export function renderDiffPage(
           toSel.add(new Option('To: ' + label, s.id));
         }
 
-        const defaultTo = INITIAL_TO && snaps.some(s => s.id === INITIAL_TO) ? INITIAL_TO : snaps[0].id;
-        const defaultFrom = INITIAL_FROM && snaps.some(s => s.id === INITIAL_FROM)
-          ? INITIAL_FROM
+        const defaultTo = activeToOverride && snaps.some(s => s.id === activeToOverride) ? activeToOverride : snaps[0].id;
+        const defaultFrom = activeFromOverride && snaps.some(s => s.id === activeFromOverride)
+          ? activeFromOverride
           : (snaps.length > 1 ? snaps[1].id : snaps[0].id);
+        activeFromOverride = '';
+        activeToOverride = '';
 
         fromSel.value = defaultFrom;
         toSel.value = defaultTo;
         fromSel.style.display = 'inline-block';
         toSel.style.display = 'inline-block';
         cmpBtn.style.display = 'inline-block';
+        const resolvedSlug = data.service?.slug || slug;
+        profileBtn.href = '/servers/' + encodeURIComponent(resolvedSlug);
+        profileBtn.style.display = 'inline-block';
         statusEl.textContent = 'Loaded ' + snaps.length + ' snapshot(s) for ' + (data.service?.display_name || slug) + '.';
 
         if (autoCompare) {
@@ -691,6 +770,11 @@ export function renderDiffPage(
       const toId = document.getElementById('to-snap-select').value;
       const statusEl = document.getElementById('snapshot-loader-status');
       if (!slug || !fromId || !toId) return;
+
+      if (window.history && window.history.replaceState) {
+        const nextUrl = '/diff?server=' + encodeURIComponent(slug) + '&from=' + encodeURIComponent(fromId) + '&to=' + encodeURIComponent(toId);
+        window.history.replaceState(null, '', nextUrl);
+      }
 
       statusEl.style.display = 'block';
       statusEl.textContent = 'Fetching stored R2 tool catalogs for ' + fromId + ' and ' + toId + '...';

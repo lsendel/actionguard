@@ -20,7 +20,7 @@ import {
 import { type BadgeStyle, renderBadgeSvg, renderShieldsJson } from './badges.js';
 import { renderConnectHtml } from './connect-ui.js';
 import { runScheduledRegistryDiscovery, syncCrawlerCatalog } from './crawler.js';
-import { renderDiffPage } from './diff-ui.js';
+import { queryFeaturedDiffShowcase, renderDiffPage } from './diff-ui.js';
 import {
   type FeedItem,
   type TimestampedFeedItem,
@@ -574,7 +574,7 @@ app.get('/servers/:slug', async (c) => {
           `SELECT id, observed_at, schema_sha256, descriptions_sha256, tool_count, lint_score
            FROM snapshots
            WHERE endpoint_id IN (${endpointList.map(() => '?').join(',')})
-           ORDER BY observed_at DESC
+           ORDER BY REPLACE(observed_at, 'T', ' ') DESC, rowid DESC
            LIMIT 10`,
         )
         .bind(...endpointList.map((e) => e.id))
@@ -661,7 +661,7 @@ app.get('/api/servers/:slug/changelog', async (c) => {
       `SELECT id, endpoint_id, observed_at, schema_sha256, descriptions_sha256, tool_count, lint_score
        FROM snapshots
        WHERE endpoint_id IN (${endpointIds.map(() => '?').join(',')})
-       ORDER BY observed_at DESC
+       ORDER BY REPLACE(observed_at, 'T', ' ') DESC, rowid DESC
        LIMIT 50`,
     )
     .bind(...endpointIds)
@@ -755,12 +755,16 @@ app.get('/api/servers/:slug/snapshots/:snapId', async (c) => {
   }
 
   return c.json({
+    domain: service.canonical_domain,
     service: {
       slug: service.slug,
       display_name: service.display_name,
       canonical_domain: service.canonical_domain,
     },
-    snapshot,
+    snapshot: {
+      ...snapshot,
+      created_at: snapshot.observed_at,
+    },
     payloadAvailable: Boolean(tools),
     tools,
   });
@@ -915,8 +919,11 @@ app.get('/connect/:slug', async (c) => {
 });
 
 // Visual Schema & Prompt Diff Inspector Page
-app.get('/diff', (c) => {
-  return c.html(renderDiffPage(c.req.query('server'), c.req.query('from'), c.req.query('to')));
+app.get('/diff', async (c) => {
+  const featuredDrifts = await queryFeaturedDiffShowcase(c.env.actionguard_db);
+  return c.html(
+    renderDiffPage(c.req.query('server'), c.req.query('from'), c.req.query('to'), featuredDrifts),
+  );
 });
 
 // API: Detailed Schema & Prompt Diff Engine
@@ -955,7 +962,7 @@ app.get('/server.json', (c) => {
     title: 'ActionGuard Protocol Inspector Agent',
     description:
       'Diff and poisoning detection for MCP servers: catch schema drift and prompt poisoning.',
-    version: '1.0.8',
+    version: '1.0.9',
     repository: {
       url: 'https://github.com/lsendel/actionguard',
       source: 'github',
@@ -982,7 +989,7 @@ app.get('/.well-known/agent-card.json', (c) => {
     name: 'ActionGuard Protocol Inspector Agent',
     description:
       'Diff and poisoning detection for MCP servers: catch schema drift and prompt poisoning.',
-    version: '1.0.8',
+    version: '1.0.9',
     documentationUrl: 'https://actionguard.ai/docs',
     provider: {
       organization: 'ActionGuard Protocol Inspector Agent',
@@ -1304,7 +1311,7 @@ function prepareSnapshotAndDriftStatements(
       db
         .prepare(
           `INSERT INTO snapshots (id, endpoint_id, protocol_version, server_version, schema_sha256, descriptions_sha256, tool_count, estimated_token_cost, lint_score, r2_payload_key)
-           VALUES (?, ?, '2024-11-05', '1.0.8', ?, ?, 0, 0, 0, ?)`,
+           VALUES (?, ?, '2024-11-05', '1.0.9', ?, ?, 0, 0, 0, ?)`,
         )
         .bind(
           fromSnapshotId,
@@ -1328,7 +1335,7 @@ function prepareSnapshotAndDriftStatements(
     db
       .prepare(
         `INSERT INTO snapshots (id, endpoint_id, protocol_version, server_version, schema_sha256, descriptions_sha256, tool_count, estimated_token_cost, lint_score, r2_payload_key)
-         VALUES (?, ?, '2024-11-05', '1.0.8', ?, ?, ?, ?, ?, ?)`,
+         VALUES (?, ?, '2024-11-05', '1.0.9', ?, ?, ?, ?, ?, ?)`,
       )
       .bind(
         toSnapshotId,
@@ -1906,7 +1913,7 @@ const handleMcpProtocol = async (c: Context<{ Bindings: Env }>) => {
         capabilities: { tools: {} },
         serverInfo: {
           name: 'actionguard-inspector',
-          version: '1.0.8',
+          version: '1.0.9',
         },
       },
     });

@@ -637,6 +637,11 @@ export interface IndexServiceItem {
   verification_tier: string;
   created_at: string;
   last_checked_at?: string;
+  endpoint_url?: string;
+  schema_sha256?: string;
+  descriptions_sha256?: string;
+  latency_ms?: number;
+  tool_count?: number;
 }
 
 export interface IndexFilterState {
@@ -704,7 +709,10 @@ export async function queryListedIndexPage(
   const rows = await db
     .prepare(
       `SELECT s.slug, s.display_name, s.canonical_domain, s.overall_grade, s.verification_tier, s.created_at,
-              e.last_checked_at, e.last_status
+              e.url as endpoint_url, e.current_schema_sha256 as schema_sha256,
+              e.current_descriptions_sha256 as descriptions_sha256,
+              e.last_latency_ms as latency_ms, e.last_checked_at, e.last_status,
+              (SELECT sn.tool_count FROM snapshots sn WHERE sn.endpoint_id = e.id ORDER BY REPLACE(sn.observed_at, 'T', ' ') DESC, sn.rowid DESC LIMIT 1) as tool_count
        FROM services s
        LEFT JOIN service_endpoints e ON s.id = e.service_id
        WHERE ${whereSql}
@@ -733,8 +741,13 @@ export async function queryListedIndexPage(
       overall_grade: string;
       verification_tier: string;
       created_at: string;
+      endpoint_url?: string;
+      schema_sha256?: string;
+      descriptions_sha256?: string;
+      latency_ms?: number;
       last_checked_at?: string;
       last_status?: string;
+      tool_count?: number;
     }>();
 
   const services: IndexServiceItem[] = (rows.results || []).map((row) => {
@@ -750,6 +763,11 @@ export async function queryListedIndexPage(
       verification_tier: row.verification_tier,
       created_at: row.created_at,
       last_checked_at: row.last_checked_at,
+      endpoint_url: row.endpoint_url ?? undefined,
+      schema_sha256: row.schema_sha256 ?? undefined,
+      descriptions_sha256: row.descriptions_sha256 ?? undefined,
+      latency_ms: typeof row.latency_ms === 'number' ? row.latency_ms : undefined,
+      tool_count: typeof row.tool_count === 'number' ? row.tool_count : undefined,
     };
   });
 
@@ -1008,7 +1026,7 @@ export function renderIndexHtml(
             <tr>
               <td>
                 <a href="/servers/${encodeURIComponent(s.slug)}" class="service-name">${escapeHtml(s.display_name)}</a>
-                <div class="service-domain">${escapeHtml(s.canonical_domain)}</div>
+                <div class="service-domain">${escapeHtml(s.canonical_domain)}${typeof s.tool_count === 'number' && s.tool_count > 0 ? ` &bull; ${s.tool_count} ${s.tool_count === 1 ? 'tool' : 'tools'}` : ''}</div>
               </td>
               <td>
                 <span class="grade-pill ${gradeClass}">${escapeHtml(s.overall_grade)}</span>
