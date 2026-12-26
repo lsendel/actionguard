@@ -1,4 +1,11 @@
-export function renderDiffPage(serverSlug?: string): string {
+export function renderDiffPage(
+  serverSlug?: string,
+  fromSnapId?: string,
+  toSnapId?: string,
+): string {
+  const safeSlug = escapeAttr(serverSlug ?? '');
+  const safeFrom = escapeAttr(fromSnapId ?? '');
+  const safeTo = escapeAttr(toSnapId ?? '');
   return `<!DOCTYPE html>
 <html lang="en">
 <head>
@@ -284,6 +291,22 @@ export function renderDiffPage(serverSlug?: string): string {
         <button class="demo-btn" onclick="loadDemo(2)">Silent Tool Poisoning</button>
         <button class="demo-btn" onclick="loadDemo(3)">Clean Backward-Compatible</button>
       </div>
+    </div>
+
+    <div class="card" style="margin-bottom: 1.5rem;">
+      <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:12px;">
+        <div class="card-title" style="margin:0;">
+          <span>🗂️</span> Load Recorded Snapshots from Monitored Server
+        </div>
+        <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;flex:1;justify-content:flex-end;">
+          <input id="server-slug-input" type="text" value="${safeSlug}" placeholder="Server slug or domain (e.g. compare.ac)" style="background:#030712;border:1px solid rgba(255,255,255,0.12);color:#fff;padding:7px 12px;border-radius:8px;font-size:0.85rem;min-width:210px;" />
+          <button class="demo-btn" onclick="fetchServerChangelog()">Load History</button>
+          <select id="from-snap-select" style="display:none;background:#030712;border:1px solid rgba(255,255,255,0.12);color:#93c5fd;padding:7px 10px;border-radius:8px;font-size:0.8rem;font-family:var(--font-mono);"></select>
+          <select id="to-snap-select" style="display:none;background:#030712;border:1px solid rgba(255,255,255,0.12);color:#d8b4fe;padding:7px 10px;border-radius:8px;font-size:0.8rem;font-family:var(--font-mono);"></select>
+          <button id="compare-snaps-btn" class="demo-btn" style="display:none;border-color:#3b82f6;color:#93c5fd;" onclick="compareSelectedSnapshots()">Compare Snapshots &rarr;</button>
+        </div>
+      </div>
+      <div id="snapshot-loader-status" style="display:none;margin-top:10px;font-size:0.85rem;color:var(--text-muted);"></div>
     </div>
 
     <div class="diff-grid">
@@ -601,11 +624,120 @@ export function renderDiffPage(serverSlug?: string): string {
       out.scrollIntoView({ behavior: 'smooth' });
     }
 
-    // Auto-load demo 1 on load if empty
+    const INITIAL_SLUG = ${JSON.stringify(serverSlug ?? '')};
+    const INITIAL_FROM = ${JSON.stringify(fromSnapId ?? '')};
+    const INITIAL_TO = ${JSON.stringify(toSnapId ?? '')};
+    let loadedChangelog = null;
+
+    async function fetchServerChangelog(autoCompare = false) {
+      const slug = document.getElementById('server-slug-input').value.trim();
+      const statusEl = document.getElementById('snapshot-loader-status');
+      const fromSel = document.getElementById('from-snap-select');
+      const toSel = document.getElementById('to-snap-select');
+      const cmpBtn = document.getElementById('compare-snaps-btn');
+      if (!slug) return;
+
+      statusEl.style.display = 'block';
+      statusEl.textContent = 'Loading snapshot history for ' + slug + '...';
+
+      try {
+        const res = await fetch('/api/servers/' + encodeURIComponent(slug) + '/changelog');
+        if (!res.ok) {
+          statusEl.textContent = 'No monitored server history found for "' + slug + '".';
+          fromSel.style.display = 'none';
+          toSel.style.display = 'none';
+          cmpBtn.style.display = 'none';
+          return;
+        }
+        const data = await res.json();
+        loadedChangelog = data;
+        const snaps = data.snapshots || [];
+        if (snaps.length === 0) {
+          statusEl.textContent = 'Server "' + slug + '" has 0 recorded snapshots yet.';
+          return;
+        }
+
+        fromSel.innerHTML = '';
+        toSel.innerHTML = '';
+        for (const s of snaps) {
+          const label = s.id + ' (' + s.observed_at + ', ' + s.tool_count + ' tools, ' + s.schema_sha256.slice(0, 10) + '...)';
+          fromSel.add(new Option('From: ' + label, s.id));
+          toSel.add(new Option('To: ' + label, s.id));
+        }
+
+        const defaultTo = INITIAL_TO && snaps.some(s => s.id === INITIAL_TO) ? INITIAL_TO : snaps[0].id;
+        const defaultFrom = INITIAL_FROM && snaps.some(s => s.id === INITIAL_FROM)
+          ? INITIAL_FROM
+          : (snaps.length > 1 ? snaps[1].id : snaps[0].id);
+
+        fromSel.value = defaultFrom;
+        toSel.value = defaultTo;
+        fromSel.style.display = 'inline-block';
+        toSel.style.display = 'inline-block';
+        cmpBtn.style.display = 'inline-block';
+        statusEl.textContent = 'Loaded ' + snaps.length + ' snapshot(s) for ' + (data.service?.display_name || slug) + '.';
+
+        if (autoCompare) {
+          await compareSelectedSnapshots();
+        }
+      } catch (e) {
+        statusEl.textContent = 'Failed to load server history: ' + e.message;
+      }
+    }
+
+    async function compareSelectedSnapshots() {
+      const slug = document.getElementById('server-slug-input').value.trim();
+      const fromId = document.getElementById('from-snap-select').value;
+      const toId = document.getElementById('to-snap-select').value;
+      const statusEl = document.getElementById('snapshot-loader-status');
+      if (!slug || !fromId || !toId) return;
+
+      statusEl.style.display = 'block';
+      statusEl.textContent = 'Fetching stored R2 tool catalogs for ' + fromId + ' and ' + toId + '...';
+
+      const [fromRes, toRes] = await Promise.all([
+        fetch('/api/servers/' + encodeURIComponent(slug) + '/snapshots/' + encodeURIComponent(fromId)),
+        fetch('/api/servers/' + encodeURIComponent(slug) + '/snapshots/' + encodeURIComponent(toId)),
+      ]);
+      const [fromData, toData] = await Promise.all([fromRes.json(), toRes.json()]);
+
+      if (fromData.payloadAvailable && toData.payloadAvailable) {
+        document.getElementById('baseline-json').value = JSON.stringify(fromData.tools, null, 2);
+        document.getElementById('candidate-json').value = JSON.stringify(toData.tools, null, 2);
+        statusEl.textContent = 'Comparing stored R2 snapshots ' + fromId + ' vs ' + toId + ' for ' + slug + '.';
+        await runDiffInspection();
+      } else {
+        const availTools = toData.tools || fromData.tools;
+        if (availTools) {
+          document.getElementById('baseline-json').value = JSON.stringify(availTools, null, 2);
+          document.getElementById('candidate-json').value = JSON.stringify(availTools, null, 2);
+        }
+        const fHash = (fromData.snapshot?.schema_sha256 || '').slice(0, 16);
+        const tHash = (toData.snapshot?.schema_sha256 || '').slice(0, 16);
+        statusEl.textContent =
+          'Recorded Dual-Hash transition ' + fromId + ' (' + fHash + '...) -> ' + toId + ' (' + tHash + '...). ' +
+          'One snapshot predates v1.0.8 R2 cron payload archiving; new cron snapshots archive full tool catalogs automatically.';
+        if (availTools) await runDiffInspection();
+      }
+    }
+
+    // Auto-load server snapshots if ?server= is set, otherwise load demo 1
     window.addEventListener('DOMContentLoaded', () => {
-      loadDemo(1);
+      if (INITIAL_SLUG) {
+        fetchServerChangelog(true);
+      } else {
+        loadDemo(1);
+      }
     });
   </script>
 </body>
 </html>`;
+}
+
+function escapeAttr(val: string): string {
+  return val
+    .replace(/&/g, '&amp;')
+    .replace(/"/g, '&quot;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;');
 }

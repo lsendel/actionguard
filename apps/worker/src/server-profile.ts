@@ -439,7 +439,7 @@ export function renderServerProfileHtml(service: {
           Dual-Hash fingerprints protect your agents against breaking schema drift and silent prompt poisoning.
         </p>
       </div>
-      <a href="/diff" style="background:#2563eb;color:#fff;text-decoration:none;padding:8px 16px;border-radius:8px;font-size:13px;font-weight:700;display:inline-flex;align-items:center;gap:6px;transition:background 0.15s;">
+      <a href="/diff?server=${encodeURIComponent(service.slug)}" style="background:#2563eb;color:#fff;text-decoration:none;padding:8px 16px;border-radius:8px;font-size:13px;font-weight:700;display:inline-flex;align-items:center;gap:6px;transition:background 0.15s;">
         Inspect in Diff Viewer &rarr;
       </a>
     </div>
@@ -530,6 +530,10 @@ export function renderServerProfileHtml(service: {
               ${service.snapshots
                 .map((snap, idx) => {
                   const isLatest = idx === 0;
+                  const snaps = service.snapshots ?? [];
+                  const fromId = isLatest && snaps.length > 1 ? snaps[1].id : snap.id;
+                  const toId = isLatest ? snap.id : snaps[0].id;
+                  const compareHref = `/diff?server=${encodeURIComponent(service.slug)}&from=${encodeURIComponent(fromId)}&to=${encodeURIComponent(toId)}`;
                   return `
                   <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:12px;padding-bottom:14px;${idx < (service.snapshots?.length ?? 1) - 1 ? 'border-bottom:1px solid rgba(255,255,255,0.06);' : ''}">
                     <div>
@@ -546,7 +550,7 @@ export function renderServerProfileHtml(service: {
                       </div>
                     </div>
                     <div>
-                      <a href="/diff" style="background:#1e293b;border:1px solid var(--border);color:#93c5fd;text-decoration:none;padding:6px 12px;border-radius:6px;font-size:12px;font-weight:600;display:inline-flex;align-items:center;gap:4px;">
+                      <a href="${compareHref}" style="background:#1e293b;border:1px solid var(--border);color:#93c5fd;text-decoration:none;padding:6px 12px;border-radius:6px;font-size:12px;font-weight:600;display:inline-flex;align-items:center;gap:4px;">
                         Compare in Diff &rarr;
                       </a>
                     </div>

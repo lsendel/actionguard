@@ -21429,7 +21429,7 @@ async function handleMcpStdio() {
             },
             serverInfo: {
               name: "actionguard-inspector",
-              version: "1.0.7"
+              version: "1.0.8"
             }
           }
         });

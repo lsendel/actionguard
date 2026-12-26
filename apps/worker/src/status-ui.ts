@@ -18,13 +18,16 @@ export interface RecentDriftItem {
   severity: string;
   change_type: string;
   detected_at: string;
+  from_snapshot_id?: string;
+  to_snapshot_id?: string;
 }
 
 export async function queryRecentListedDrifts(db: D1Database): Promise<RecentDriftItem[]> {
   try {
     const rows = await db
       .prepare(
-        `SELECT s.slug as service_slug, s.display_name, d.severity, d.change_type, d.detected_at
+        `SELECT s.slug as service_slug, s.display_name, d.severity, d.change_type, d.detected_at,
+                d.from_snapshot_id, d.to_snapshot_id
          FROM drift_events d
          JOIN service_endpoints ep ON d.endpoint_id = ep.id
          JOIN services s ON ep.service_id = s.id
@@ -254,12 +257,17 @@ export function renderStatusHtml(data: {
           <th>Change Type</th>
           <th>Severity</th>
           <th>Detected At</th>
+          <th>Visual Diff</th>
         </tr>
       </thead>
       <tbody>
         ${data.recentDrifts
-          .map(
-            (d) => `
+          .map((d) => {
+            const diffHref =
+              d.from_snapshot_id && d.to_snapshot_id
+                ? `/diff?server=${encodeURIComponent(d.service_slug)}&from=${encodeURIComponent(d.from_snapshot_id)}&to=${encodeURIComponent(d.to_snapshot_id)}`
+                : `/diff?server=${encodeURIComponent(d.service_slug)}`;
+            return `
         <tr>
           <td>
             <a href="/servers/${encodeURIComponent(d.service_slug)}" style="color:#fff;text-decoration:none;font-weight:700;">
@@ -269,8 +277,9 @@ export function renderStatusHtml(data: {
           <td><code style="font-family:'JetBrains Mono',monospace;font-size:12px;color:#93c5fd;">${escapeHtml(d.change_type)}</code></td>
           <td><span style="font-weight:700;color:${d.severity === 'breaking' ? '#f87171' : '#fbbf24'};">${escapeHtml(d.severity)}</span></td>
           <td style="color:var(--text-muted);">${escapeHtml(d.detected_at)}</td>
-        </tr>`,
-          )
+          <td><a href="${diffHref}" style="color:#60a5fa;text-decoration:none;font-weight:700;font-size:12px;">Inspect Visual Diff &rarr;</a></td>
+        </tr>`;
+          })
           .join('')}
       </tbody>
     </table>`
