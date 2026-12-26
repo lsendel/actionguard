@@ -147,12 +147,37 @@ describe('Historical Snapshot R2 Visual Diffing & /llms.txt + /llms-full.txt', (
     );
     expect(snapRes.status).toBe(200);
     const snapJson = (await snapRes.json()) as {
+      domain: string;
+      snapshot: { id: string; observed_at: string; created_at: string };
       payloadAvailable: boolean;
       tools: Array<{ name: string }>;
     };
+    expect(snapJson.domain).toBe('compare.ac');
+    expect(snapJson.snapshot.created_at).toBe(snapJson.snapshot.observed_at);
     expect(snapJson.payloadAvailable).toBe(true);
     expect(snapJson.tools.map((t) => t.name)).toEqual(['search_units', 'compare_seer']);
 
+    // Verify GET /api/servers includes enriched endpoint_url, schema_sha256, and tool_count
+    const serversRes = await worker.fetch(
+      new Request('https://actionguard.ai/api/servers?q=compare.ac'),
+      { actionguard_db: d1, actionguard_evidence: r2 } as Env,
+      {} as ExecutionContext,
+    );
+    expect(serversRes.status).toBe(200);
+    const serversJson = (await serversRes.json()) as {
+      servers: Array<{
+        slug: string;
+        endpoint_url?: string;
+        schema_sha256?: string;
+        tool_count?: number;
+      }>;
+    };
+    expect(serversJson.servers).toHaveLength(1);
+    expect(serversJson.servers[0].endpoint_url).toBe('https://compare.ac/api/mcp');
+    expect(serversJson.servers[0].tool_count).toBe(2);
+    expect(serversJson.servers[0].schema_sha256).toHaveLength(64);
+
+    // Verify GET /diff renders 1-click Live R2 Ecosystem Drifts showcase chip for listed=1 servers
     const diffPageRes = await worker.fetch(
       new Request(
         `https://actionguard.ai/diff?server=compare.ac&from=${snaps[0].id}&to=${snaps[1].id}`,
@@ -163,6 +188,8 @@ describe('Historical Snapshot R2 Visual Diffing & /llms.txt + /llms-full.txt', (
     expect(diffPageRes.status).toBe(200);
     const diffHtml = await diffPageRes.text();
     expect(diffHtml).toContain('value="compare.ac"');
+    expect(diffHtml).toContain('Live R2 Ecosystem Drifts:');
+    expect(diffHtml).toContain('1→2 tools');
     expect(diffHtml).toContain(snaps[0].id);
     expect(diffHtml).toContain(snaps[1].id);
 

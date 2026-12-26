@@ -557,7 +557,7 @@ async function handleMcpStdio(): Promise<void> {
             },
             serverInfo: {
               name: 'actionguard-inspector',
-              version: '1.0.8',
+              version: '1.0.9',
             },
           },
         });
