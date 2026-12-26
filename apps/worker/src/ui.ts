@@ -629,18 +629,173 @@ export function renderReportHtml(report: InspectionReport): string {
 </html>`;
 }
 
+export interface IndexServiceItem {
+  slug: string;
+  display_name: string;
+  canonical_domain: string;
+  overall_grade: string;
+  verification_tier: string;
+  created_at: string;
+  last_checked_at?: string;
+}
+
+export interface IndexFilterState {
+  q: string;
+  grade: string;
+  page: number;
+  pageSize: number;
+  filteredCount: number;
+}
+
+const ALLOWED_GRADE_FILTERS = new Set(['A+', 'A', 'B', 'C', 'D', 'verified']);
+
+export async function queryListedIndexPage(
+  db: D1Database,
+  raw: { q?: string; grade?: string; page?: number; pageSize?: number } = {},
+): Promise<{
+  services: IndexServiceItem[];
+  totalCount: number;
+  filteredCount: number;
+  page: number;
+  pageSize: number;
+  totalPages: number;
+  q: string;
+  grade: string;
+}> {
+  const q = (raw.q ?? '').trim().slice(0, 80);
+  const rawGrade = (raw.grade ?? '').trim();
+  const grade = ALLOWED_GRADE_FILTERS.has(rawGrade) ? rawGrade : '';
+  const pageSize = Math.min(Math.max(Math.trunc(raw.pageSize ?? 100) || 100, 1), 100);
+  const requestedPage = Math.max(Math.trunc(raw.page ?? 1) || 1, 1);
+
+  const totalRes = await db
+    .prepare('SELECT COUNT(*) as total FROM services WHERE listed = 1')
+    .first<{ total: number }>();
+  const totalCount = totalRes?.total ?? 0;
+
+  const whereParts: string[] = ['s.listed = 1'];
+  const whereArgs: unknown[] = [];
+
+  if (q) {
+    const likePattern = `%${q.toLowerCase()}%`;
+    whereParts.push(
+      '(LOWER(s.display_name) LIKE ? OR LOWER(s.canonical_domain) LIKE ? OR LOWER(s.slug) LIKE ?)',
+    );
+    whereArgs.push(likePattern, likePattern, likePattern);
+  }
+
+  if (grade === 'verified') {
+    whereParts.push("s.verification_tier = 'Domain Verified'");
+  } else if (grade) {
+    whereParts.push('s.overall_grade = ?');
+    whereArgs.push(grade);
+  }
+
+  const whereSql = whereParts.join(' AND ');
+  const filteredRes = await db
+    .prepare(`SELECT COUNT(*) as total FROM services s WHERE ${whereSql}`)
+    .bind(...whereArgs)
+    .first<{ total: number }>();
+  const filteredCount = filteredRes?.total ?? 0;
+  const totalPages = Math.max(1, Math.ceil(filteredCount / pageSize));
+  const page = Math.min(requestedPage, totalPages);
+  const offset = (page - 1) * pageSize;
+
+  const rows = await db
+    .prepare(
+      `SELECT s.slug, s.display_name, s.canonical_domain, s.overall_grade, s.verification_tier, s.created_at,
+              e.last_checked_at, e.last_status
+       FROM services s
+       LEFT JOIN service_endpoints e ON s.id = e.service_id
+       WHERE ${whereSql}
+       GROUP BY s.id
+       ORDER BY
+         CASE WHEN s.verification_tier = 'Domain Verified' THEN 0 ELSE 1 END,
+         CASE s.overall_grade
+           WHEN 'A+' THEN 1
+           WHEN 'A' THEN 2
+           WHEN 'B' THEN 3
+           WHEN 'C' THEN 4
+           WHEN 'D' THEN 5
+           WHEN 'Pending' THEN 6
+           WHEN 'Unreachable' THEN 7
+           WHEN 'F' THEN 8
+           ELSE 9
+         END,
+         s.created_at DESC
+       LIMIT ? OFFSET ?`,
+    )
+    .bind(...whereArgs, pageSize, offset)
+    .all<{
+      slug: string;
+      display_name: string;
+      canonical_domain: string;
+      overall_grade: string;
+      verification_tier: string;
+      created_at: string;
+      last_checked_at?: string;
+      last_status?: string;
+    }>();
+
+  const services: IndexServiceItem[] = (rows.results || []).map((row) => {
+    let resolvedGrade = row.overall_grade || 'Pending';
+    if (row.last_status === 'down' || resolvedGrade === 'F') {
+      resolvedGrade = 'Unreachable';
+    }
+    return {
+      slug: row.slug,
+      display_name: row.display_name,
+      canonical_domain: row.canonical_domain,
+      overall_grade: resolvedGrade,
+      verification_tier: row.verification_tier,
+      created_at: row.created_at,
+      last_checked_at: row.last_checked_at,
+    };
+  });
+
+  return {
+    services,
+    totalCount,
+    filteredCount,
+    page,
+    pageSize,
+    totalPages,
+    q,
+    grade,
+  };
+}
+
+function buildIndexQueryHref(params: { q?: string; grade?: string; page?: number }): string {
+  const sp = new URLSearchParams();
+  if (params.q) sp.set('q', params.q);
+  if (params.grade) sp.set('grade', params.grade);
+  if (params.page && params.page > 1) sp.set('page', String(params.page));
+  const qs = sp.toString();
+  return qs ? `/index?${qs}` : '/index';
+}
+
 export function renderIndexHtml(
-  services: Array<{
-    slug: string;
-    display_name: string;
-    canonical_domain: string;
-    overall_grade: string;
-    verification_tier: string;
-    created_at: string;
-    last_checked_at?: string;
-  }>,
+  services: IndexServiceItem[],
   totalCount = services.length,
+  filter?: IndexFilterState,
 ): string {
+  const q = filter?.q ?? '';
+  const activeGrade = filter?.grade ?? '';
+  const page = filter?.page ?? 1;
+  const pageSize = filter?.pageSize ?? 100;
+  const filteredCount = filter?.filteredCount ?? totalCount;
+  const totalPages = Math.max(1, Math.ceil(filteredCount / pageSize));
+  const rangeStart = filteredCount === 0 ? 0 : (page - 1) * pageSize + 1;
+  const rangeEnd = Math.min((page - 1) * pageSize + services.length, filteredCount);
+
+  const filterChips: Array<{ label: string; value: string }> = [
+    { label: 'All Servers', value: '' },
+    { label: '⭐ Domain Verified', value: 'verified' },
+    { label: 'Grade A+', value: 'A+' },
+    { label: 'Grade A', value: 'A' },
+    { label: 'Grade B', value: 'B' },
+    { label: 'Grade C', value: 'C' },
+  ];
   return `<!DOCTYPE html>
 <html lang="en">
 <head>
@@ -769,6 +924,41 @@ export function renderIndexHtml(
       <p>Public registry of ${totalCount} Model Context Protocol (MCP) and Agent2Agent endpoints continuously monitored by ActionGuard.</p>
     </div>
 
+    <div style="display:flex;justify-content:space-between;align-items:center;gap:16px;flex-wrap:wrap;margin-bottom:20px;">
+      <form method="GET" action="/index" style="display:flex;gap:8px;flex:1;min-width:260px;max-width:460px;">
+        ${activeGrade ? `<input type="hidden" name="grade" value="${escapeHtml(activeGrade)}" />` : ''}
+        <input
+          type="search"
+          name="q"
+          value="${escapeHtml(q)}"
+          placeholder="Search MCP server name or domain..."
+          style="flex:1;background:#111827;border:1px solid var(--border);color:#fff;padding:9px 14px;border-radius:8px;font-size:13px;font-family:inherit;"
+        />
+        <button
+          type="submit"
+          style="background:#2563eb;border:none;color:#fff;padding:9px 16px;border-radius:8px;font-size:13px;font-weight:700;cursor:pointer;"
+        >Search</button>
+        ${
+          q || activeGrade
+            ? `<a href="/index" style="display:inline-flex;align-items:center;color:var(--text-muted);text-decoration:none;font-size:13px;padding:0 8px;">Reset</a>`
+            : ''
+        }
+      </form>
+      <div style="display:flex;gap:6px;flex-wrap:wrap;">
+        ${filterChips
+          .map((chip) => {
+            const isActive = activeGrade === chip.value;
+            return `<a href="${buildIndexQueryHref({ q, grade: chip.value, page: 1 })}" style="text-decoration:none;font-size:12px;font-weight:700;padding:7px 12px;border-radius:8px;border:1px solid ${isActive ? '#3b82f6' : 'var(--border)'};background:${isActive ? 'rgba(59,130,246,0.18)' : '#111827'};color:${isActive ? '#93c5fd' : 'var(--text-muted)'};">${escapeHtml(chip.label)}</a>`;
+          })
+          .join('')}
+      </div>
+    </div>
+
+    <div style="display:flex;justify-content:space-between;align-items:center;font-size:13px;color:var(--text-muted);margin-bottom:12px;flex-wrap:wrap;gap:8px;">
+      <span>${filteredCount > 0 ? `Showing ${rangeStart}&ndash;${rangeEnd} of ${filteredCount}${filteredCount !== totalCount ? ` matching (${totalCount} total)` : ' monitored'} endpoints` : 'No matching endpoints found'}</span>
+      <a href="/api/servers" style="color:#60a5fa;text-decoration:none;font-family:'JetBrains Mono',monospace;font-size:12px;">JSON API: /api/servers &rarr;</a>
+    </div>
+
     <div class="table-card">
       <table>
         <thead>
@@ -848,6 +1038,28 @@ export function renderIndexHtml(
         </tbody>
       </table>
     </div>
+    ${
+      totalPages > 1
+        ? `
+    <div style="display:flex;justify-content:space-between;align-items:center;margin-top:20px;gap:12px;flex-wrap:wrap;">
+      <div>
+        ${
+          page > 1
+            ? `<a href="${buildIndexQueryHref({ q, grade: activeGrade, page: page - 1 })}" style="background:#111827;border:1px solid var(--border);color:#93c5fd;text-decoration:none;padding:8px 16px;border-radius:8px;font-size:13px;font-weight:700;">&larr; Previous Page</a>`
+            : `<span style="color:#4b5563;font-size:13px;">&larr; Previous Page</span>`
+        }
+      </div>
+      <span style="font-size:13px;color:var(--text-muted);font-weight:600;">Page ${page} of ${totalPages}</span>
+      <div>
+        ${
+          page < totalPages
+            ? `<a href="${buildIndexQueryHref({ q, grade: activeGrade, page: page + 1 })}" style="background:#111827;border:1px solid var(--border);color:#93c5fd;text-decoration:none;padding:8px 16px;border-radius:8px;font-size:13px;font-weight:700;">Next Page &rarr;</a>`
+            : `<span style="color:#4b5563;font-size:13px;">Next Page &rarr;</span>`
+        }
+      </div>
+    </div>`
+        : ''
+    }
   </main>
 
   <footer>
