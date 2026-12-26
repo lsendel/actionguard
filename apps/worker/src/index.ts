@@ -31,6 +31,7 @@ import {
 import { GUIDES, renderGuideHtml, renderGuidesIndexHtml } from './guides.js';
 import { INDEXNOW_KEY, submitToIndexNow } from './indexnow.js';
 import { createNewApiKey } from './keys.js';
+import { queryLlmsCatalogSummary, renderLlmsFullTxt, renderLlmsTxt } from './llms.js';
 import { renderOgCardSvg } from './og.js';
 import { newServiceVisibility, validateOwnerMarker } from './owner-visibility.js';
 import { renderPlaygroundHtml } from './playground-ui.js';
@@ -421,11 +422,27 @@ app.get('/feed.xml', async (c) => {
   });
 });
 
-// Technical SEO: robots.txt
+// Technical SEO: robots.txt & LLM Agent Discovery Manifests (/llms.txt, /llms-full.txt)
 app.get('/robots.txt', (c) => {
   c.header('Content-Type', 'text/plain; charset=utf-8');
   c.header('Cache-Control', 'public, max-age=86400');
   return c.text(renderRobotsTxt());
+});
+
+app.get('/llms.txt', async (c) => {
+  const { totalListed } = await queryLlmsCatalogSummary(c.env.actionguard_db);
+  c.header('Content-Type', 'text/plain; charset=utf-8');
+  c.header('Cache-Control', 'public, max-age=900, s-maxage=3600');
+  c.header('Access-Control-Allow-Origin', '*');
+  return c.text(renderLlmsTxt(totalListed));
+});
+
+app.get('/llms-full.txt', async (c) => {
+  const { totalListed, topServers } = await queryLlmsCatalogSummary(c.env.actionguard_db);
+  c.header('Content-Type', 'text/plain; charset=utf-8');
+  c.header('Cache-Control', 'public, max-age=900, s-maxage=3600');
+  c.header('Access-Control-Allow-Origin', '*');
+  return c.text(renderLlmsFullTxt(totalListed, topServers));
 });
 
 // Technical SEO: dynamic sitemap.xml
@@ -652,7 +669,7 @@ app.get('/api/servers/:slug/changelog', async (c) => {
 
   const driftEvents = await c.env.actionguard_db
     .prepare(
-      `SELECT id, endpoint_id, severity, change_type, summary_json, detected_at
+      `SELECT id, endpoint_id, from_snapshot_id, to_snapshot_id, severity, change_type, summary_json, detected_at
        FROM drift_events
        WHERE endpoint_id IN (${endpointIds.map(() => '?').join(',')})
        ORDER BY detected_at DESC
@@ -666,6 +683,86 @@ app.get('/api/servers/:slug/changelog', async (c) => {
     endpoints: endpoints.results,
     snapshots: snapshots.results || [],
     driftEvents: driftEvents.results || [],
+  });
+});
+
+// Stored Snapshot Tool Catalog Lookup API (loads archived R2 InspectionReport tools for visual diffing)
+app.get('/api/servers/:slug/snapshots/:snapId', async (c) => {
+  const slug = c.req.param('slug');
+  const snapId = c.req.param('snapId');
+  if (!c.env.actionguard_db) {
+    return c.json({ error: 'Database unavailable' }, 500);
+  }
+
+  const service = await c.env.actionguard_db
+    .prepare(
+      'SELECT id, slug, display_name, canonical_domain, listed FROM services WHERE slug = ? OR LOWER(canonical_domain) = ? LIMIT 1',
+    )
+    .bind(slug, slug.toLowerCase())
+    .first<{
+      id: string;
+      slug: string;
+      display_name: string;
+      canonical_domain: string;
+      listed: number;
+    }>();
+
+  if (!service) {
+    return c.json({ error: 'Server not found' }, 404);
+  }
+
+  if (service.listed !== 1) {
+    c.header('X-Robots-Tag', 'noindex, nofollow, noarchive');
+    c.header('Cache-Control', 'no-store');
+  }
+
+  const snapshot = await c.env.actionguard_db
+    .prepare(
+      `SELECT sn.id, sn.observed_at, sn.schema_sha256, sn.descriptions_sha256, sn.tool_count, sn.lint_score, sn.r2_payload_key
+       FROM snapshots sn
+       JOIN service_endpoints ep ON sn.endpoint_id = ep.id
+       WHERE ep.service_id = ? AND sn.id = ?
+       LIMIT 1`,
+    )
+    .bind(service.id, snapId)
+    .first<{
+      id: string;
+      observed_at: string;
+      schema_sha256: string;
+      descriptions_sha256: string;
+      tool_count: number;
+      lint_score: number;
+      r2_payload_key: string;
+    }>();
+
+  if (!snapshot) {
+    return c.json({ error: 'Snapshot not found' }, 404);
+  }
+
+  let tools: McpToolDefinition[] | null = null;
+  if (c.env.actionguard_evidence && snapshot.r2_payload_key) {
+    try {
+      const obj = await c.env.actionguard_evidence.get(snapshot.r2_payload_key);
+      if (obj) {
+        const parsed = await obj.json<{ tools?: McpToolDefinition[] }>();
+        if (Array.isArray(parsed?.tools)) {
+          tools = parsed.tools;
+        }
+      }
+    } catch {
+      tools = null;
+    }
+  }
+
+  return c.json({
+    service: {
+      slug: service.slug,
+      display_name: service.display_name,
+      canonical_domain: service.canonical_domain,
+    },
+    snapshot,
+    payloadAvailable: Boolean(tools),
+    tools,
   });
 });
 
@@ -819,7 +916,7 @@ app.get('/connect/:slug', async (c) => {
 
 // Visual Schema & Prompt Diff Inspector Page
 app.get('/diff', (c) => {
-  return c.html(renderDiffPage());
+  return c.html(renderDiffPage(c.req.query('server'), c.req.query('from'), c.req.query('to')));
 });
 
 // API: Detailed Schema & Prompt Diff Engine
@@ -858,7 +955,7 @@ app.get('/server.json', (c) => {
     title: 'ActionGuard Protocol Inspector Agent',
     description:
       'Diff and poisoning detection for MCP servers: catch schema drift and prompt poisoning.',
-    version: '1.0.7',
+    version: '1.0.8',
     repository: {
       url: 'https://github.com/lsendel/actionguard',
       source: 'github',
@@ -885,7 +982,7 @@ app.get('/.well-known/agent-card.json', (c) => {
     name: 'ActionGuard Protocol Inspector Agent',
     description:
       'Diff and poisoning detection for MCP servers: catch schema drift and prompt poisoning.',
-    version: '1.0.7',
+    version: '1.0.8',
     documentationUrl: 'https://actionguard.ai/docs',
     provider: {
       organization: 'ActionGuard Protocol Inspector Agent',
@@ -1207,7 +1304,7 @@ function prepareSnapshotAndDriftStatements(
       db
         .prepare(
           `INSERT INTO snapshots (id, endpoint_id, protocol_version, server_version, schema_sha256, descriptions_sha256, tool_count, estimated_token_cost, lint_score, r2_payload_key)
-           VALUES (?, ?, '2024-11-05', '1.0.7', ?, ?, 0, 0, 0, ?)`,
+           VALUES (?, ?, '2024-11-05', '1.0.8', ?, ?, 0, 0, 0, ?)`,
         )
         .bind(
           fromSnapshotId,
@@ -1231,7 +1328,7 @@ function prepareSnapshotAndDriftStatements(
     db
       .prepare(
         `INSERT INTO snapshots (id, endpoint_id, protocol_version, server_version, schema_sha256, descriptions_sha256, tool_count, estimated_token_cost, lint_score, r2_payload_key)
-         VALUES (?, ?, '2024-11-05', '1.0.7', ?, ?, ?, ?, ?, ?)`,
+         VALUES (?, ?, '2024-11-05', '1.0.8', ?, ?, ?, ?, ?, ?)`,
       )
       .bind(
         toSnapshotId,
@@ -1809,7 +1906,7 @@ const handleMcpProtocol = async (c: Context<{ Bindings: Env }>) => {
         capabilities: { tools: {} },
         serverInfo: {
           name: 'actionguard-inspector',
-          version: '1.0.7',
+          version: '1.0.8',
         },
       },
     });
@@ -2107,6 +2204,14 @@ export async function runScheduledProbe(
                 priorEndpointDesc: ep.current_descriptions_sha256,
               })
             : { statements: [], schemaChanged: false, descriptionsChanged: false };
+
+          if (snapBatch.statements.length > 0 && env.actionguard_evidence && report.id) {
+            await env.actionguard_evidence
+              .put(`reports/${report.id}.json`, JSON.stringify(report, null, 2), {
+                httpMetadata: { contentType: 'application/json' },
+              })
+              .catch(() => null);
+          }
 
           await env.actionguard_db.batch([
             env.actionguard_db
