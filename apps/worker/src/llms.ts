@@ -53,7 +53,7 @@ export function renderLlmsTxt(totalListed: number): string {
 
 ## Protocol & Machine Endpoints
 
-- [Streamable HTTP MCP Server](https://actionguard.ai/mcp): JSON-RPC 2.0 MCP endpoint exposing \`actionguard_inspect\`, \`actionguard_check_drift\`, and \`actionguard_search_servers\`.
+- [Streamable HTTP MCP Server](https://actionguard.ai/mcp): JSON-RPC 2.0 MCP endpoint exposing \`actionguard_inspect\`, \`actionguard_check_drift\`, \`actionguard_search_servers\`, and \`actionguard_search_tools\`.
 - [Official MCP Registry Manifest](https://actionguard.ai/server.json): \`io.github.lsendel/actionguard\` registry metadata.
 - [A2A v1.0 Agent Card](https://actionguard.ai/.well-known/agent-card.json): Agent2Agent capability and interface declaration.
 - [Full LLM Reference](https://actionguard.ai/llms-full.txt): Complete API schemas, CI gate YAML, zero-trust proxy patterns, and Grade-A verified MCP server pins.
@@ -62,6 +62,7 @@ export function renderLlmsTxt(totalListed: number): string {
 
 - [Agent Reliability Index](https://actionguard.ai/index): Searchable, grade-filtered leaderboard of verified public MCP servers.
 - [JSON Catalog Search API](https://actionguard.ai/api/servers): Paginated JSON search (\`?q=&grade=&page=&limit=\`).
+- [Capability-Level MCP Tool Search API](https://actionguard.ai/api/tools): Search verified MCP tools by capability/parameter (\`?q=&grade=&page=&limit=\`) and retrieve pinned \`schema_sha256\` digests.
 - [Trust-Aware Routing Resolver](https://actionguard.ai/v1/routing/resolve): Resolve healthy Grade-A/verified MCP endpoints and pinned \`schema_sha256\` digests.
 - [Visual Schema & Prompt Diff Inspector](https://actionguard.ai/diff): Side-by-side structural parameter and prompt-mutation diff viewer.
 - [Ecosystem Status & Drift Feed](https://actionguard.ai/status): Live availability and [RSS 2.0 Drift Feed](https://actionguard.ai/feed.xml).
@@ -109,6 +110,7 @@ Available read-only MCP tools:
 1. \`actionguard_inspect({ "url": "https://example.com/mcp" })\`: Runs a 5-stage live protocol, schema strictness, token-cost, and prompt-injection audit and returns \`schema_sha256\` + \`descriptions_sha256\`.
 2. \`actionguard_check_drift({ "url": "https://example.com/mcp", "pinnedSchemaHash": "<64-hex-sha256>" })\`: Verifies whether an upstream MCP server matches a pinned \`schema_sha256\`.
 3. \`actionguard_search_servers({ "query": "docs", "grade": "A", "limit": 10 })\`: Searches verified public MCP servers and returns live endpoint URLs and pinned \`schema_sha256\` digests.
+4. \`actionguard_search_tools({ "query": "weather", "grade": "A", "limit": 10 })\`: Searches indexed MCP tools by capability, description, or parameter name across verified public servers.
 
 ## 2. Lock Upstream MCP Schemas in GitHub Actions CI
 

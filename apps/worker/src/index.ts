@@ -47,8 +47,15 @@ import {
   renderStatusHtml,
 } from './status-ui.js';
 import { createCheckoutSession, handleStripeWebhook, renderPricingSuccessHtml } from './stripe.js';
+import {
+  backfillServiceToolsFromR2,
+  extractReportLatencyMs,
+  searchVerifiedTools,
+  syncEndpointTools,
+} from './tools-search.js';
 import type { Env } from './types.js';
 import {
+  queryHomepageLiveStats,
   queryListedIndexPage,
   renderHomepageHtml,
   renderIndexHtml,
@@ -139,8 +146,9 @@ app.use('*', async (c, next) => {
 app.use('*', serviceVisibility);
 
 // SSR Web UI: Homepage
-app.get('/', (c) => {
-  return c.html(renderHomepageHtml());
+app.get('/', async (c) => {
+  const stats = await queryHomepageLiveStats(c.env.actionguard_db);
+  return c.html(renderHomepageHtml(stats));
 });
 
 // SSR Web UI: Public Reliability Index / Leaderboard
@@ -281,6 +289,43 @@ app.get('/api/servers', async (c) => {
     grade: paged.grade,
     servers: paged.services,
   });
+});
+
+// Public JSON Capability-Level MCP Tool Search API
+app.get('/api/tools', async (c) => {
+  c.header('Access-Control-Allow-Origin', '*');
+  if (!c.env.actionguard_db) {
+    return c.json({ error: 'Database unavailable' }, 500);
+  }
+  const q = c.req.query('q') ?? '';
+  const grade = c.req.query('grade') ?? '';
+  const page = Number.parseInt(c.req.query('page') ?? '1', 10) || 1;
+  const pageSize = Number.parseInt(c.req.query('limit') ?? '25', 10) || 25;
+  const res = await searchVerifiedTools(c.env.actionguard_db, {
+    q,
+    grade,
+    page,
+    pageSize,
+  });
+  return c.json({
+    totalTools: res.totalTools,
+    filteredCount: res.filteredCount,
+    page: res.page,
+    pageSize: res.pageSize,
+    totalPages: res.totalPages,
+    query: res.q,
+    grade: res.grade,
+    tools: res.tools,
+  });
+});
+
+// Admin API: Backfill service_tools from archived R2 snapshots
+app.post('/api/tools/backfill', async (c) => {
+  const authErr = requireAdminAuth(c);
+  if (authErr) return authErr;
+  const body = await c.req.json<{ limit?: number }>().catch(() => ({}));
+  const result = await backfillServiceToolsFromR2(c.env, body.limit ?? 100);
+  return c.json(result);
 });
 
 // Alias /leaderboard and /servers to /index
@@ -962,7 +1007,7 @@ app.get('/server.json', (c) => {
     title: 'ActionGuard Protocol Inspector Agent',
     description:
       'Diff and poisoning detection for MCP servers: catch schema drift and prompt poisoning.',
-    version: '1.0.9',
+    version: '1.0.10',
     repository: {
       url: 'https://github.com/lsendel/actionguard',
       source: 'github',
@@ -989,7 +1034,7 @@ app.get('/.well-known/agent-card.json', (c) => {
     name: 'ActionGuard Protocol Inspector Agent',
     description:
       'Diff and poisoning detection for MCP servers: catch schema drift and prompt poisoning.',
-    version: '1.0.9',
+    version: '1.0.10',
     documentationUrl: 'https://actionguard.ai/docs',
     provider: {
       organization: 'ActionGuard Protocol Inspector Agent',
@@ -1311,7 +1356,7 @@ function prepareSnapshotAndDriftStatements(
       db
         .prepare(
           `INSERT INTO snapshots (id, endpoint_id, protocol_version, server_version, schema_sha256, descriptions_sha256, tool_count, estimated_token_cost, lint_score, r2_payload_key)
-           VALUES (?, ?, '2024-11-05', '1.0.9', ?, ?, 0, 0, 0, ?)`,
+           VALUES (?, ?, '2024-11-05', '1.0.10', ?, ?, 0, 0, 0, ?)`,
         )
         .bind(
           fromSnapshotId,
@@ -1335,7 +1380,7 @@ function prepareSnapshotAndDriftStatements(
     db
       .prepare(
         `INSERT INTO snapshots (id, endpoint_id, protocol_version, server_version, schema_sha256, descriptions_sha256, tool_count, estimated_token_cost, lint_score, r2_payload_key)
-         VALUES (?, ?, '2024-11-05', '1.0.9', ?, ?, ?, ?, ?, ?)`,
+         VALUES (?, ?, '2024-11-05', '1.0.10', ?, ?, ?, ?, ?, ?)`,
       )
       .bind(
         toSnapshotId,
@@ -1432,11 +1477,7 @@ export async function persistInspectionReport(
   const isUp = report.score.grade !== 'F';
   const status = isUp ? 'up' : 'down';
   const gradeToStore = isUp ? report.score.grade : 'Unreachable';
-
-  const latencyFinding = report.findings.find(
-    (f) => f.id === 'transport_latency_fast' || f.id === 'transport_latency_standard',
-  );
-  const latencyMs = typeof latencyFinding?.details === 'number' ? latencyFinding.details : null;
+  const latencyMs = extractReportLatencyMs(report);
 
   const schemaHash = report.hashes.schema_sha256 || null;
   const descriptionsHash = report.hashes.descriptions_sha256 || null;
@@ -1558,6 +1599,10 @@ export async function persistInspectionReport(
         ),
       ...snapBatch.statements,
     ]);
+  }
+
+  if (isUp && report.tools?.length) {
+    await syncEndpointTools(db, endpointId, report.tools);
   }
 
   return { serviceId, slug };
@@ -1913,7 +1958,7 @@ const handleMcpProtocol = async (c: Context<{ Bindings: Env }>) => {
         capabilities: { tools: {} },
         serverInfo: {
           name: 'actionguard-inspector',
-          version: '1.0.9',
+          version: '1.0.10',
         },
       },
     });
@@ -1992,6 +2037,33 @@ const handleMcpProtocol = async (c: Context<{ Bindings: Env }>) => {
                 limit: {
                   type: 'number',
                   description: 'Maximum results to return (1 to 50, default 10)',
+                },
+              },
+            },
+            annotations: {
+              readOnlyHint: true,
+            },
+          },
+          {
+            name: 'actionguard_search_tools',
+            description:
+              'Search verified MCP tools by capability, tool name, description, or parameter name across monitored public servers and retrieve their live endpoints and pinned SHA-256 schema hashes.',
+            inputSchema: {
+              type: 'object',
+              properties: {
+                query: {
+                  type: 'string',
+                  description:
+                    'Capability keyword matching tool name, description, parameter, or server',
+                },
+                grade: {
+                  type: 'string',
+                  description:
+                    'Optional filter: "A+", "A", "B", "C", "D", "verified" (Domain Verified), or "all"',
+                },
+                limit: {
+                  type: 'number',
+                  description: 'Maximum tool matches to return (1 to 100, default 15)',
                 },
               },
             },
@@ -2110,6 +2182,50 @@ const handleMcpProtocol = async (c: Context<{ Bindings: Env }>) => {
       }
     }
 
+    if (toolName === 'actionguard_search_tools') {
+      if (!c.env.actionguard_db) {
+        return c.json({
+          jsonrpc: '2.0',
+          id,
+          error: { code: -32603, message: 'Database unavailable' },
+        });
+      }
+      try {
+        const res = await searchVerifiedTools(c.env.actionguard_db, {
+          q: typeof toolArgs.query === 'string' ? toolArgs.query : undefined,
+          grade: typeof toolArgs.grade === 'string' ? toolArgs.grade : undefined,
+          pageSize: typeof toolArgs.limit === 'number' ? toolArgs.limit : 15,
+        });
+        return c.json({
+          jsonrpc: '2.0',
+          id,
+          result: {
+            content: [
+              {
+                type: 'text',
+                text: JSON.stringify(
+                  {
+                    totalTools: res.totalTools,
+                    filteredCount: res.filteredCount,
+                    tools: res.tools,
+                  },
+                  null,
+                  2,
+                ),
+              },
+            ],
+          },
+        });
+      } catch (err: unknown) {
+        const msg = err instanceof Error ? err.message : String(err);
+        return c.json({
+          jsonrpc: '2.0',
+          id,
+          error: { code: -32603, message: msg || 'Tool search failed' },
+        });
+      }
+    }
+
     return c.json({
       jsonrpc: '2.0',
       id,
@@ -2187,11 +2303,7 @@ export async function runScheduledProbe(
           const isUnreachable = report.findings.some((f) => f.id === 'transport_unreachable');
           const status = isUnreachable ? 'down' : 'up';
           const gradeToStore = isUnreachable ? 'Unreachable' : report.score.grade;
-          const latencyFinding = report.findings.find(
-            (f) => f.id === 'transport_latency_fast' || f.id === 'transport_latency_standard',
-          );
-          const latencyMs =
-            typeof latencyFinding?.details === 'number' ? latencyFinding.details : null;
+          const latencyMs = extractReportLatencyMs(report);
 
           const latestSnap = !isUnreachable
             ? await env.actionguard_db
@@ -2256,6 +2368,10 @@ export async function runScheduledProbe(
               ),
             ...snapBatch.statements,
           ]);
+
+          if (!isUnreachable && report.tools?.length) {
+            await syncEndpointTools(env.actionguard_db, ep.id, report.tools);
+          }
 
           if (snapBatch.schemaChanged || snapBatch.descriptionsChanged) {
             const svc = await env.actionguard_db
@@ -2330,5 +2446,6 @@ export default {
    */
   async scheduled(_event: ScheduledEvent, env: Env, ctx: ExecutionContext): Promise<void> {
     await runScheduledProbe(env, ctx, { discoverFromRegistry: true });
+    await backfillServiceToolsFromR2(env, 30);
   },
 };

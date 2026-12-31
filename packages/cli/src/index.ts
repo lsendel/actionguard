@@ -557,7 +557,7 @@ async function handleMcpStdio(): Promise<void> {
             },
             serverInfo: {
               name: 'actionguard-inspector',
-              version: '1.0.9',
+              version: '1.0.10',
             },
           },
         });
@@ -637,6 +637,33 @@ async function handleMcpStdio(): Promise<void> {
                   readOnlyHint: true,
                 },
               },
+              {
+                name: 'actionguard_search_tools',
+                description:
+                  'Search verified MCP tools by capability, tool name, description, or parameter name across monitored public servers and retrieve their live endpoints and pinned SHA-256 schema hashes.',
+                inputSchema: {
+                  type: 'object',
+                  properties: {
+                    query: {
+                      type: 'string',
+                      description:
+                        'Capability keyword matching tool name, description, parameter, or server',
+                    },
+                    grade: {
+                      type: 'string',
+                      description:
+                        'Optional filter: "A+", "A", "B", "C", "D", "verified" (Domain Verified), or "all"',
+                    },
+                    limit: {
+                      type: 'number',
+                      description: 'Maximum tool matches to return (1 to 100, default 15)',
+                    },
+                  },
+                },
+                annotations: {
+                  readOnlyHint: true,
+                },
+              },
             ],
           },
         });
@@ -698,6 +725,34 @@ async function handleMcpStdio(): Promise<void> {
           const res = await fetch(resolveUrl.toString());
           if (!res.ok) {
             throw new Error(`Catalog search failed with HTTP ${res.status}`);
+          }
+          const data = await res.json();
+          sendResponse({
+            jsonrpc: '2.0',
+            id,
+            result: {
+              content: [
+                {
+                  type: 'text',
+                  text: JSON.stringify(data, null, 2),
+                },
+              ],
+            },
+          });
+        } else if (toolName === 'actionguard_search_tools') {
+          const toolsUrl = new URL('https://actionguard.ai/api/tools');
+          if (typeof toolArgs.query === 'string' && toolArgs.query.trim()) {
+            toolsUrl.searchParams.set('q', toolArgs.query.trim());
+          }
+          if (typeof toolArgs.grade === 'string' && toolArgs.grade.trim()) {
+            toolsUrl.searchParams.set('grade', toolArgs.grade.trim());
+          }
+          if (typeof toolArgs.limit === 'number') {
+            toolsUrl.searchParams.set('limit', String(toolArgs.limit));
+          }
+          const res = await fetch(toolsUrl.toString());
+          if (!res.ok) {
+            throw new Error(`Tool search failed with HTTP ${res.status}`);
           }
           const data = await res.json();
           sendResponse({
