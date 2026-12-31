@@ -1,6 +1,110 @@
 import type { InspectionReport } from '@actionguard/core';
 
-export function renderHomepageHtml(): string {
+export interface HomepageLiveStats {
+  totalServers: number;
+  totalTools: number;
+  averageLatencyMs: number | null;
+  recentDrifts: Array<{
+    service_slug: string;
+    display_name: string;
+    from_snapshot_id?: string;
+    to_snapshot_id?: string;
+  }>;
+}
+
+export async function queryHomepageLiveStats(
+  db?: D1Database,
+): Promise<HomepageLiveStats | undefined> {
+  if (!db) return undefined;
+  try {
+    const summary = await db
+      .prepare(
+        `SELECT COUNT(DISTINCT s.id) as total_servers,
+                ROUND(AVG(CASE WHEN e.last_latency_ms > 0 THEN e.last_latency_ms END)) as avg_latency_ms
+         FROM services s
+         LEFT JOIN service_endpoints e ON s.id = e.service_id
+         WHERE s.listed = 1`,
+      )
+      .first<{ total_servers: number; avg_latency_ms: number | null }>();
+
+    let totalTools = 0;
+    try {
+      const toolsRow = await db
+        .prepare(
+          `SELECT COUNT(*) as total_tools
+           FROM service_tools t
+           JOIN service_endpoints e ON t.endpoint_id = e.id
+           JOIN services s ON e.service_id = s.id
+           WHERE s.listed = 1`,
+        )
+        .first<{ total_tools: number }>();
+      totalTools = toolsRow?.total_tools ?? 0;
+    } catch {
+      totalTools = 0;
+    }
+
+    const driftRows = await db
+      .prepare(
+        `SELECT s.slug as service_slug, s.display_name, d.from_snapshot_id, d.to_snapshot_id
+         FROM drift_events d
+         JOIN service_endpoints ep ON d.endpoint_id = ep.id
+         JOIN services s ON ep.service_id = s.id
+         WHERE s.listed = 1
+           AND d.from_snapshot_id IS NOT NULL
+           AND d.to_snapshot_id IS NOT NULL
+         ORDER BY d.detected_at DESC
+         LIMIT 8`,
+      )
+      .all<{
+        service_slug: string;
+        display_name: string;
+        from_snapshot_id?: string;
+        to_snapshot_id?: string;
+      }>();
+
+    const seen = new Set<string>();
+    const recentDrifts: HomepageLiveStats['recentDrifts'] = [];
+    for (const d of driftRows.results || []) {
+      if (seen.has(d.service_slug)) continue;
+      seen.add(d.service_slug);
+      recentDrifts.push(d);
+      if (recentDrifts.length >= 3) break;
+    }
+
+    return {
+      totalServers: summary?.total_servers ?? 0,
+      totalTools,
+      averageLatencyMs:
+        typeof summary?.avg_latency_ms === 'number' && summary.avg_latency_ms > 0
+          ? Math.round(summary.avg_latency_ms)
+          : null,
+      recentDrifts,
+    };
+  } catch {
+    return undefined;
+  }
+}
+
+export function renderHomepageHtml(stats?: HomepageLiveStats): string {
+  const pillMeta =
+    stats && stats.totalServers > 0
+      ? `${stats.totalServers} Verified MCP Servers${stats.totalTools > 0 ? ` &bull; ${stats.totalTools} Indexed Tools` : ''}${stats.averageLatencyMs ? ` &bull; ${stats.averageLatencyMs}ms Avg Edge TTFB` : ''}`
+      : 'SSL Labs for MCP Servers &bull; Dual-Hash Change Detection';
+  const liveDriftHtml =
+    stats && stats.recentDrifts.length > 0
+      ? `<div class="sample-triggers" style="margin-top:-32px;margin-bottom:44px;">
+        <span style="color:#34d399;font-weight:600;">⚡ Live Caught Drifts:</span>
+        ${stats.recentDrifts
+          .map((d) => {
+            const href =
+              d.from_snapshot_id && d.to_snapshot_id
+                ? `/diff?server=${encodeURIComponent(d.service_slug)}&from=${encodeURIComponent(d.from_snapshot_id)}&to=${encodeURIComponent(d.to_snapshot_id)}`
+                : `/servers/${encodeURIComponent(d.service_slug)}`;
+            return `<a href="${escapeHtml(href)}" class="sample-btn" style="border-color:rgba(16,185,129,0.35);color:#a7f3d0;">${escapeHtml(d.display_name)}</a>`;
+          })
+          .join('')}
+      </div>`
+      : '';
   return `<!DOCTYPE html>
 <html lang="en">
 <head>
@@ -234,7 +338,7 @@ export function renderHomepageHtml(): string {
   <main>
     <div class="hero">
       <div class="hero-pill">
-        <span>●</span> SSL Labs for MCP Servers &bull; Dual-Hash Change Detection
+        <span>●</span> ${pillMeta}
       </div>
       <h1>Know when your MCP server changes, not just when it goes down.</h1>
       <p>Diff detection for MCP tools: catch silent schema drift and poisoned descriptions before your autonomous agents run them.</p>
@@ -249,6 +353,7 @@ export function renderHomepageHtml(): string {
         <a href="/inspect?url=https%3A%2F%2Fapi.github.com%2Fmcp" class="sample-btn">GitHub MCP</a>
         <a href="/inspect?url=https%3A%2F%2Factionguard.ai%2Fmcp" class="sample-btn">ActionGuard Live MCP</a>
       </div>
+      ${liveDriftHtml}
     </div>
 
     <div class="features-grid">
