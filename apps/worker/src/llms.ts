@@ -124,7 +124,7 @@ jobs:
       - uses: lsendel/actionguard@v1
         with:
           target_url: 'https://actionguard.ai/mcp'
-          pinned_hash: '4fc48d1bda1baa1b611e6858e67bfe8c327d6591e3a97fd9c63aa138c4304f85'
+          pinned_hash: 'e6526042d17629662c3058bf6e7623ea64db560fae0a7cb3767b6d1cd368681d'
 \`\`\`
 
 ## 3. Zero-Trust Runtime Proxy (\`HTTP 423 Locked\` on Drift or Poisoning)
