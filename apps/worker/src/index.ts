@@ -307,6 +307,13 @@ app.get('/api/tools', async (c) => {
     page,
     pageSize,
   });
+  if (res.totalTools < 1500 && c.env.actionguard_evidence) {
+    try {
+      c.executionCtx.waitUntil(backfillServiceToolsFromR2(c.env, 150));
+    } catch {
+      // Ignore in test environments without an active ExecutionContext
+    }
+  }
   return c.json({
     totalTools: res.totalTools,
     filteredCount: res.filteredCount,
