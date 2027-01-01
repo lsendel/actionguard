@@ -37,6 +37,11 @@ export function renderServerProfileHtml(service: {
     summary_json: string;
     detected_at: string;
   }>;
+  tools?: Array<{
+    tool_name: string;
+    description: string;
+    param_names: string;
+  }>;
 }): string {
   const ep = service.endpoints && service.endpoints.length > 0 ? service.endpoints[0] : undefined;
   const isUnreachable =
@@ -363,6 +368,7 @@ export function renderServerProfileHtml(service: {
     <a href="/" class="logo">Action<span>Guard</span>.ai</a>
     <div style="display:flex;gap:16px;align-items:center;">
       <a href="/index" style="color:var(--text-muted);text-decoration:none;font-size:14px;font-weight:600;">Reliability Index</a>
+      <a href="/tools" style="color:var(--text-muted);text-decoration:none;font-size:14px;font-weight:600;">Tool Explorer</a>
       <a href="/diff" style="color:#60a5fa;text-decoration:none;font-size:14px;font-weight:600;">Diff Inspector</a>
       <a href="/status" style="color:var(--text-muted);text-decoration:none;font-size:14px;font-weight:600;">Status</a>
       <a href="/verify" style="color:var(--text-muted);text-decoration:none;font-size:14px;font-weight:600;">Verify Domain</a>
@@ -462,6 +468,60 @@ export function renderServerProfileHtml(service: {
       </div>
       <div id="subscribeStatus" style="margin-top:10px;font-size:13px;display:none;"></div>
     </div>
+
+    ${
+      service.tools && service.tools.length > 0
+        ? `<!-- Indexed MCP Tool Catalog -->
+    <div style="background:var(--card-bg);border:1px solid var(--border);border-radius:12px;padding:24px;margin-bottom:28px;">
+      <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:12px;margin-bottom:16px;">
+        <div>
+          <h3 style="font-size:17px;font-weight:700;color:#fff;display:flex;align-items:center;gap:8px;">
+            <span>🧰</span> Indexed MCP Tool Catalog (${service.tools.length} ${service.tools.length === 1 ? 'tool' : 'tools'})
+          </h3>
+          <p style="font-size:13px;color:var(--text-muted);margin-top:4px;">
+            Verified JSON-RPC 2.0 tool capabilities exposed by ${escapeHtml(service.display_name)} and locked under the active Dual-Hash baseline.
+          </p>
+        </div>
+        <a href="/tools?q=${encodeURIComponent(service.canonical_domain)}" style="color:#60a5fa;text-decoration:none;font-size:13px;font-weight:600;">
+          Explore in Tool Directory &rarr;
+        </a>
+      </div>
+      <div style="display:flex;flex-direction:column;gap:12px;">
+        ${service.tools
+          .map((tool) => {
+            const params = tool.param_names
+              ? tool.param_names
+                  .split(',')
+                  .map((p) => p.trim())
+                  .filter(Boolean)
+              : [];
+            return `
+        <div style="background:#020617;border:1px solid var(--border);border-radius:8px;padding:14px 16px;">
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;margin-bottom:6px;">
+            <code style="font-family:'JetBrains Mono',monospace;font-size:13.5px;font-weight:700;color:#93c5fd;">${escapeHtml(tool.tool_name)}</code>
+            ${
+              params.length > 0
+                ? `<div style="display:flex;gap:5px;flex-wrap:wrap;">
+                    ${params
+                      .map(
+                        (p) =>
+                          `<span style="font-family:'JetBrains Mono',monospace;font-size:11px;color:#cbd5e1;background:#111827;border:1px solid var(--border);padding:2px 8px;border-radius:9999px;">${escapeHtml(p)}</span>`,
+                      )
+                      .join('')}
+                  </div>`
+                : ''
+            }
+          </div>
+          <div style="font-size:13px;color:#d1d5db;line-height:1.5;">
+            ${tool.description ? escapeHtml(tool.description) : '<span style="color:var(--text-muted);font-style:italic;">No tool description declared.</span>'}
+          </div>
+        </div>`;
+          })
+          .join('')}
+      </div>
+    </div>`
+        : ''
+    }
 
     <!-- Zero-Trust Agent Gateway & Client Integration -->
     <div style="background:var(--card-bg); border: 1px solid var(--border); border-radius: 12px; padding: 24px; margin-bottom: 28px;">

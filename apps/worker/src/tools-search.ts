@@ -151,6 +151,36 @@ export async function backfillServiceToolsFromR2(
   }
 }
 
+export interface ServerEndpointTool {
+  tool_name: string;
+  description: string;
+  param_names: string;
+}
+
+export async function queryEndpointTools(
+  db: D1Database | undefined,
+  endpointIds: string[],
+): Promise<ServerEndpointTool[]> {
+  if (!db || endpointIds.length === 0) {
+    return [];
+  }
+  try {
+    const rows = await db
+      .prepare(
+        `SELECT tool_name, description, param_names
+         FROM service_tools
+         WHERE endpoint_id IN (${endpointIds.map(() => '?').join(',')})
+         ORDER BY tool_name ASC
+         LIMIT 200`,
+      )
+      .bind(...endpointIds)
+      .all<ServerEndpointTool>();
+    return rows.results || [];
+  } catch {
+    return [];
+  }
+}
+
 const ALLOWED_TOOL_GRADES = new Set(['A+', 'A', 'B', 'C', 'D', 'verified', 'all']);
 
 export async function searchVerifiedTools(

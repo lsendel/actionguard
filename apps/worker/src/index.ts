@@ -48,11 +48,14 @@ import {
 } from './status-ui.js';
 import { createCheckoutSession, handleStripeWebhook, renderPricingSuccessHtml } from './stripe.js';
 import {
+  type ServerEndpointTool,
   backfillServiceToolsFromR2,
   extractReportLatencyMs,
+  queryEndpointTools,
   searchVerifiedTools,
   syncEndpointTools,
 } from './tools-search.js';
+import { renderToolsExplorerHtml } from './tools-ui.js';
 import type { Env } from './types.js';
 import {
   queryHomepageLiveStats,
@@ -290,6 +293,35 @@ app.get('/api/servers', async (c) => {
     servers: paged.services,
   });
 });
+
+// SSR Web UI: Public MCP Tool Capability Explorer (/tools)
+app.get('/tools', async (c) => {
+  const q = c.req.query('q') ?? '';
+  const grade = c.req.query('grade') ?? '';
+  const page = Math.max(Number.parseInt(c.req.query('page') ?? '1', 10) || 1, 1);
+  if (!c.env.actionguard_db) {
+    return c.html(
+      renderToolsExplorerHtml({
+        tools: [],
+        totalTools: 0,
+        filteredCount: 0,
+        page: 1,
+        pageSize: 40,
+        totalPages: 1,
+        q,
+        grade,
+      }),
+    );
+  }
+  const res = await searchVerifiedTools(c.env.actionguard_db, {
+    q,
+    grade,
+    page,
+    pageSize: 40,
+  });
+  return c.html(renderToolsExplorerHtml(res));
+});
+app.get('/tools/', (c) => c.redirect('/tools', 301));
 
 // Public JSON Capability-Level MCP Tool Search API
 app.get('/api/tools', async (c) => {
@@ -619,7 +651,13 @@ app.get('/servers/:slug', async (c) => {
     detected_at: string;
   }> = [];
 
+  let serverTools: ServerEndpointTool[] = [];
+
   if (endpointList.length > 0) {
+    serverTools = await queryEndpointTools(
+      c.env.actionguard_db,
+      endpointList.map((e) => e.id),
+    );
     try {
       const snapRows = await c.env.actionguard_db
         .prepare(
@@ -669,6 +707,7 @@ app.get('/servers/:slug', async (c) => {
       uptimeStats,
       snapshots,
       driftEvents,
+      tools: serverTools,
     }),
   );
 });
@@ -1014,7 +1053,7 @@ app.get('/server.json', (c) => {
     title: 'ActionGuard Protocol Inspector Agent',
     description:
       'Diff and poisoning detection for MCP servers: catch schema drift and prompt poisoning.',
-    version: '1.0.10',
+    version: '1.0.11',
     repository: {
       url: 'https://github.com/lsendel/actionguard',
       source: 'github',
@@ -1041,7 +1080,7 @@ app.get('/.well-known/agent-card.json', (c) => {
     name: 'ActionGuard Protocol Inspector Agent',
     description:
       'Diff and poisoning detection for MCP servers: catch schema drift and prompt poisoning.',
-    version: '1.0.10',
+    version: '1.0.11',
     documentationUrl: 'https://actionguard.ai/docs',
     provider: {
       organization: 'ActionGuard Protocol Inspector Agent',
@@ -1363,7 +1402,7 @@ function prepareSnapshotAndDriftStatements(
       db
         .prepare(
           `INSERT INTO snapshots (id, endpoint_id, protocol_version, server_version, schema_sha256, descriptions_sha256, tool_count, estimated_token_cost, lint_score, r2_payload_key)
-           VALUES (?, ?, '2024-11-05', '1.0.10', ?, ?, 0, 0, 0, ?)`,
+           VALUES (?, ?, '2024-11-05', '1.0.11', ?, ?, 0, 0, 0, ?)`,
         )
         .bind(
           fromSnapshotId,
@@ -1387,7 +1426,7 @@ function prepareSnapshotAndDriftStatements(
     db
       .prepare(
         `INSERT INTO snapshots (id, endpoint_id, protocol_version, server_version, schema_sha256, descriptions_sha256, tool_count, estimated_token_cost, lint_score, r2_payload_key)
-         VALUES (?, ?, '2024-11-05', '1.0.10', ?, ?, ?, ?, ?, ?)`,
+         VALUES (?, ?, '2024-11-05', '1.0.11', ?, ?, ?, ?, ?, ?)`,
       )
       .bind(
         toSnapshotId,
@@ -1965,7 +2004,7 @@ const handleMcpProtocol = async (c: Context<{ Bindings: Env }>) => {
         capabilities: { tools: {} },
         serverInfo: {
           name: 'actionguard-inspector',
-          version: '1.0.10',
+          version: '1.0.11',
         },
       },
     });
