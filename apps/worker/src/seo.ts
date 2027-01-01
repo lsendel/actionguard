@@ -2,6 +2,8 @@ export function renderRobotsTxt(): string {
   return `User-agent: *
 Allow: /
 Allow: /index
+Allow: /tools
+Allow: /connect
 Allow: /leaderboard
 Allow: /servers/
 Allow: /docs/
@@ -20,6 +22,8 @@ export function renderSitemapXml(
   const staticUrls = [
     { loc: 'https://actionguard.ai/', priority: '1.0', changefreq: 'daily' },
     { loc: 'https://actionguard.ai/index', priority: '0.9', changefreq: 'hourly' },
+    { loc: 'https://actionguard.ai/tools', priority: '0.9', changefreq: 'hourly' },
+    { loc: 'https://actionguard.ai/connect', priority: '0.8', changefreq: 'weekly' },
     { loc: 'https://actionguard.ai/diff', priority: '0.9', changefreq: 'daily' },
     { loc: 'https://actionguard.ai/status', priority: '0.9', changefreq: 'hourly' },
     { loc: 'https://actionguard.ai/feed.xml', priority: '0.8', changefreq: 'hourly' },

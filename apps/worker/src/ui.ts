@@ -325,6 +325,7 @@ export function renderHomepageHtml(stats?: HomepageLiveStats): string {
     </a>
     <div class="nav-links">
       <a href="/index" class="nav-link">Reliability Index</a>
+      <a href="/tools" class="nav-link">Tool Explorer</a>
       <a href="/diff" class="nav-link" style="color:#60a5fa;font-weight:700;">Diff Inspector</a>
       <a href="/status" class="nav-link">Status</a>
       <a href="/playground" class="nav-link">Playground</a>
@@ -1035,6 +1036,8 @@ export function renderIndexHtml(
   <header>
     <a href="/" class="logo">Action<span>Guard</span>.ai</a>
     <div style="display:flex;gap:16px;align-items:center;">
+      <a href="/tools" style="color:#60a5fa;text-decoration:none;font-size:14px;font-weight:700;">Tool Explorer</a>
+      <a href="/connect" style="color:var(--text-muted);text-decoration:none;font-size:14px;font-weight:600;">Connect Client</a>
       <a href="/verify" style="color:var(--text-muted);text-decoration:none;font-size:14px;font-weight:600;">Verify Domain</a>
       <a href="/docs/mcp-schema-drift" style="color:var(--text-muted);text-decoration:none;font-size:14px;font-weight:600;">Protocol Docs</a>
       <a href="/" style="background:#2563eb;color:#fff;padding:8px 16px;border-radius:8px;font-size:13px;font-weight:600;text-decoration:none;">Inspect Your Server</a>

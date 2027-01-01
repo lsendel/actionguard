@@ -61,6 +61,8 @@ export function renderLlmsTxt(totalListed: number): string {
 ## Public Discovery & Integrity Feeds
 
 - [Agent Reliability Index](https://actionguard.ai/index): Searchable, grade-filtered leaderboard of verified public MCP servers.
+- [MCP Tool Capability Explorer](https://actionguard.ai/tools): Searchable web directory of verified MCP tools, descriptions, and parameters (\`?q=&grade=&page=\`).
+- [1-Click Zero-Trust Client Configurator](https://actionguard.ai/connect): Generate drift-locked Claude Desktop, Cursor, VS Code, Zed, Windsurf, and Claude Code configs.
 - [JSON Catalog Search API](https://actionguard.ai/api/servers): Paginated JSON search (\`?q=&grade=&page=&limit=\`).
 - [Capability-Level MCP Tool Search API](https://actionguard.ai/api/tools): Search verified MCP tools by capability/parameter (\`?q=&grade=&page=&limit=\`) and retrieve pinned \`schema_sha256\` digests.
 - [Trust-Aware Routing Resolver](https://actionguard.ai/v1/routing/resolve): Resolve healthy Grade-A/verified MCP endpoints and pinned \`schema_sha256\` digests.

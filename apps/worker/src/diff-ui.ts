@@ -335,6 +335,7 @@ export function renderDiffPage(
     </a>
     <nav>
       <a href="/servers">Directory</a>
+      <a href="/tools">Tools</a>
       <a href="/diff" class="active">Diff Inspector</a>
       <a href="/pricing">Pricing</a>
       <a href="/docs">Docs</a>
