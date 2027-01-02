@@ -65,7 +65,7 @@ export function renderLlmsTxt(totalListed: number): string {
 - [1-Click Zero-Trust Client Configurator](https://actionguard.ai/connect): Generate drift-locked Claude Desktop, Cursor, VS Code, Zed, Windsurf, and Claude Code configs.
 - [JSON Catalog Search API](https://actionguard.ai/api/servers): Paginated JSON search (\`?q=&grade=&page=&limit=\`).
 - [Capability-Level MCP Tool Search API](https://actionguard.ai/api/tools): Search verified MCP tools by capability/parameter (\`?q=&grade=&page=&limit=\`) and retrieve pinned \`schema_sha256\` digests.
-- [Trust-Aware Routing Resolver](https://actionguard.ai/v1/routing/resolve): Resolve healthy Grade-A/verified MCP endpoints and pinned \`schema_sha256\` digests.
+- [Trust-Aware Routing Resolver](https://actionguard.ai/v1/routing/resolve): Capability-aware MCP server resolver (\`?q=&grade=&limit=\`) returning \`matched_tools\`, \`tool_count\`, pinned \`schema_sha256\` digests, and Zero-Trust \`proxy_url\` locks.
 - [Visual Schema & Prompt Diff Inspector](https://actionguard.ai/diff): Side-by-side structural parameter and prompt-mutation diff viewer.
 - [Ecosystem Status & Drift Feed](https://actionguard.ai/status): Live availability and [RSS 2.0 Drift Feed](https://actionguard.ai/feed.xml).
 
