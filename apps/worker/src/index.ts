@@ -18,7 +18,7 @@ import {
   sendEmailViaResend,
 } from './alerts.js';
 import { type BadgeStyle, renderBadgeSvg, renderShieldsJson } from './badges.js';
-import { renderConnectHtml } from './connect-ui.js';
+import { buildZeroTrustProxyUrl, renderConnectHtml } from './connect-ui.js';
 import { runScheduledRegistryDiscovery, syncCrawlerCatalog } from './crawler.js';
 import { queryFeaturedDiffShowcase, renderDiffPage } from './diff-ui.js';
 import {
@@ -437,7 +437,7 @@ app.get('/feed.xml', async (c) => {
              JOIN service_endpoints ep ON snap.endpoint_id = ep.id
              JOIN services s ON ep.service_id = s.id
              WHERE s.listed = 1
-             ORDER BY snap.observed_at DESC
+             ORDER BY REPLACE(snap.observed_at, 'T', ' ') DESC, snap.rowid DESC
              LIMIT 25`,
           )
           .all<{
@@ -1053,7 +1053,7 @@ app.get('/server.json', (c) => {
     title: 'ActionGuard Protocol Inspector Agent',
     description:
       'Diff and poisoning detection for MCP servers: catch schema drift and prompt poisoning.',
-    version: '1.0.11',
+    version: '1.0.12',
     repository: {
       url: 'https://github.com/lsendel/actionguard',
       source: 'github',
@@ -1080,7 +1080,7 @@ app.get('/.well-known/agent-card.json', (c) => {
     name: 'ActionGuard Protocol Inspector Agent',
     description:
       'Diff and poisoning detection for MCP servers: catch schema drift and prompt poisoning.',
-    version: '1.0.11',
+    version: '1.0.12',
     documentationUrl: 'https://actionguard.ai/docs',
     provider: {
       organization: 'ActionGuard Protocol Inspector Agent',
@@ -1402,7 +1402,7 @@ function prepareSnapshotAndDriftStatements(
       db
         .prepare(
           `INSERT INTO snapshots (id, endpoint_id, protocol_version, server_version, schema_sha256, descriptions_sha256, tool_count, estimated_token_cost, lint_score, r2_payload_key)
-           VALUES (?, ?, '2024-11-05', '1.0.11', ?, ?, 0, 0, 0, ?)`,
+           VALUES (?, ?, '2024-11-05', '1.0.12', ?, ?, 0, 0, 0, ?)`,
         )
         .bind(
           fromSnapshotId,
@@ -1426,7 +1426,7 @@ function prepareSnapshotAndDriftStatements(
     db
       .prepare(
         `INSERT INTO snapshots (id, endpoint_id, protocol_version, server_version, schema_sha256, descriptions_sha256, tool_count, estimated_token_cost, lint_score, r2_payload_key)
-         VALUES (?, ?, '2024-11-05', '1.0.11', ?, ?, ?, ?, ?, ?)`,
+         VALUES (?, ?, '2024-11-05', '1.0.12', ?, ?, ?, ?, ?, ?)`,
       )
       .bind(
         toSnapshotId,
@@ -1533,7 +1533,7 @@ export async function persistInspectionReport(
     existingEp && isUp && schemaHash && descriptionsHash
       ? await db
           .prepare(
-            'SELECT id, schema_sha256, descriptions_sha256 FROM snapshots WHERE endpoint_id = ? ORDER BY observed_at DESC, rowid DESC LIMIT 1',
+            "SELECT id, schema_sha256, descriptions_sha256 FROM snapshots WHERE endpoint_id = ? ORDER BY REPLACE(observed_at, 'T', ' ') DESC, rowid DESC LIMIT 1",
           )
           .bind(endpointId)
           .first<{ id: string; schema_sha256: string; descriptions_sha256: string }>()
@@ -1950,11 +1950,24 @@ const handleRoutingResolve = async (c: Context<{ Bindings: Env }>) => {
        WHERE s.overall_grade IN ('A+', 'A') AND s.listed = 1
        LIMIT 10`,
     )
-    .all();
+    .all<{
+      id: string;
+      slug: string;
+      display_name: string;
+      canonical_domain: string;
+      overall_grade: string;
+      url: string;
+      current_schema_sha256: string | null;
+      last_latency_ms: number | null;
+    }>();
 
   return c.json({
     timestamp: new Date().toISOString(),
-    matches: services.results || [],
+    matches: (services.results || []).map((r) => ({
+      ...r,
+      profile_url: `https://actionguard.ai/servers/${encodeURIComponent(r.slug)}`,
+      proxy_url: buildZeroTrustProxyUrl(r.url, r.current_schema_sha256),
+    })),
   });
 };
 
@@ -2004,7 +2017,7 @@ const handleMcpProtocol = async (c: Context<{ Bindings: Env }>) => {
         capabilities: { tools: {} },
         serverInfo: {
           name: 'actionguard-inspector',
-          version: '1.0.11',
+          version: '1.0.12',
         },
       },
     });
@@ -2354,7 +2367,7 @@ export async function runScheduledProbe(
           const latestSnap = !isUnreachable
             ? await env.actionguard_db
                 .prepare(
-                  'SELECT id, schema_sha256, descriptions_sha256 FROM snapshots WHERE endpoint_id = ? ORDER BY observed_at DESC, rowid DESC LIMIT 1',
+                  "SELECT id, schema_sha256, descriptions_sha256 FROM snapshots WHERE endpoint_id = ? ORDER BY REPLACE(observed_at, 'T', ' ') DESC, rowid DESC LIMIT 1",
                 )
                 .bind(ep.id)
                 .first<{ id: string; schema_sha256: string; descriptions_sha256: string }>()

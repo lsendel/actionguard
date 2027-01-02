@@ -1,8 +1,12 @@
-import { execSync } from 'node:child_process';
+import { execFile, execSync } from 'node:child_process';
 import fs from 'node:fs';
+import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
+import { promisify } from 'node:util';
 import { describe, expect, it } from 'vitest';
+
+const execFileAsync = promisify(execFile);
 
 const CLI_PATH = path.resolve(__dirname, '../dist/index.js');
 
@@ -14,6 +18,8 @@ describe('ActionGuard CLI', () => {
     expect(output).toContain('actionguard inspect <url>');
     expect(output).toContain('actionguard compile');
     expect(output).toContain('actionguard check');
+    expect(output).toContain('actionguard search');
+    expect(output).toContain('actionguard connect');
     expect(output).toContain('actionguard mcp');
   });
 
@@ -164,6 +170,152 @@ describe('ActionGuard CLI', () => {
       if (fs.existsSync(tempOutputFile)) {
         fs.unlinkSync(tempOutputFile);
       }
+    }
+  });
+
+  it('supports actionguard search (--tools & --format json) and actionguard connect across clients/modes', async () => {
+    const mockPin = 'e'.repeat(64);
+    const server = http.createServer((req, res) => {
+      const reqUrl = new URL(req.url || '/', 'http://127.0.0.1');
+      res.setHeader('Content-Type', 'application/json');
+
+      if (reqUrl.pathname === '/v1/routing/resolve') {
+        res.end(
+          JSON.stringify({
+            query: reqUrl.searchParams.get('q') || '',
+            matches: [
+              {
+                slug: 'agentbookable.com',
+                display_name: 'AgentBookable MCP',
+                overall_grade: 'A+',
+                url: 'https://agentbookable.com/mcp',
+                current_schema_sha256: mockPin,
+                last_latency_ms: 42,
+                tool_count: 9,
+                matched_tools: ['search_venues', 'book_slot'],
+              },
+            ],
+          }),
+        );
+        return;
+      }
+
+      if (reqUrl.pathname === '/api/tools') {
+        res.end(
+          JSON.stringify({
+            totalTools: 3801,
+            filteredCount: 1,
+            tools: [
+              {
+                tool_name: 'book_slot',
+                description: 'Reserve an available venue time slot',
+                param_names: ['venue_id', 'slot_time'],
+                server: {
+                  slug: 'agentbookable.com',
+                  display_name: 'AgentBookable MCP',
+                  overall_grade: 'A+',
+                  endpoint_url: 'https://agentbookable.com/mcp',
+                  schema_sha256: mockPin,
+                },
+              },
+            ],
+          }),
+        );
+        return;
+      }
+
+      if (reqUrl.pathname === '/api/servers/agentbookable.com') {
+        res.end(
+          JSON.stringify({
+            service: { slug: 'agentbookable.com', display_name: 'AgentBookable MCP' },
+            endpoints: [
+              {
+                url: 'https://agentbookable.com/mcp',
+                current_schema_sha256: mockPin,
+              },
+            ],
+          }),
+        );
+        return;
+      }
+
+      res.statusCode = 404;
+      res.end(JSON.stringify({ error: 'Not found' }));
+    });
+
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', () => resolve()));
+    const addr = server.address() as { port: number };
+    const env = {
+      ...process.env,
+      ACTIONGUARD_API_BASE: `http://127.0.0.1:${addr.port}`,
+    };
+
+    try {
+      const { stdout: searchJsonOut } = await execFileAsync(
+        'node',
+        [CLI_PATH, 'search', 'booking', '--format', 'json'],
+        { env, encoding: 'utf8' },
+      );
+      const parsedSearch = JSON.parse(searchJsonOut) as {
+        matches: Array<{ slug: string; matched_tools: string[] }>;
+      };
+      expect(parsedSearch.matches[0].slug).toBe('agentbookable.com');
+      expect(parsedSearch.matches[0].matched_tools).toContain('book_slot');
+
+      const { stdout: searchToolsOut } = await execFileAsync(
+        'node',
+        [CLI_PATH, 'search', 'booking', '--tools'],
+        { env, encoding: 'utf8' },
+      );
+      expect(searchToolsOut).toContain('book_slot');
+      expect(searchToolsOut).toContain('venue_id, slot_time');
+
+      const { stdout: rawClaudeCodeOut } = await execFileAsync(
+        'node',
+        [CLI_PATH, 'connect', 'agentbookable.com', '--client', 'claude-code'],
+        { env, encoding: 'utf8' },
+      );
+      const claudeCodeOut = rawClaudeCodeOut.trim();
+      expect(claudeCodeOut).toBe(
+        `claude mcp add --transport http agentbookable.com "https://actionguard.ai/v1/proxy?target=${encodeURIComponent('https://agentbookable.com/mcp')}&pin=${mockPin}"`,
+      );
+
+      const { stdout: headerCursorOut } = await execFileAsync(
+        'node',
+        [CLI_PATH, 'connect', 'agentbookable.com', '--client', 'cursor', '--mode', 'header'],
+        { env, encoding: 'utf8' },
+      );
+      const parsedCursor = JSON.parse(headerCursorOut) as {
+        mcpServers: Record<string, { url: string; headers: Record<string, string> }>;
+      };
+      expect(parsedCursor.mcpServers['agentbookable.com'].url).toBe(
+        'https://actionguard.ai/proxy/agentbookable.com',
+      );
+      expect(parsedCursor.mcpServers['agentbookable.com'].headers['x-actionguard-pin']).toBe(
+        mockPin,
+      );
+
+      const { stdout: directUrlVscodeOut } = await execFileAsync(
+        'node',
+        [
+          CLI_PATH,
+          'connect',
+          'https://custom.example.com/mcp',
+          '--pin',
+          mockPin,
+          '--client',
+          'vscode',
+        ],
+        { env, encoding: 'utf8' },
+      );
+      const parsedVscode = JSON.parse(directUrlVscodeOut) as {
+        'mcp.servers': Record<string, { url: string }>;
+      };
+      expect(parsedVscode['mcp.servers']['custom.example.com'].url).toBe(
+        `https://actionguard.ai/v1/proxy?target=${encodeURIComponent('https://custom.example.com/mcp')}&pin=${mockPin}`,
+      );
+    } finally {
+      await new Promise<void>((resolve) => server.close(() => resolve()));
     }
   });
 });

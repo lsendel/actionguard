@@ -20970,23 +20970,31 @@ function printHelp() {
   actionguard inspect <url>                 Run 5-stage live protocol & security audit
   actionguard compile [manifest.json]       Compile actionguard.json to MCP, A2A & DNS-AID
   actionguard check <url> --pin <hash>      CI/CD gate: exit 1 if remote schema drifts
+  actionguard search [query] [--tools]      Search verified MCP servers or indexed tool capabilities
+  actionguard connect <slug|url>            Generate Zero-Trust hash-pinned MCP client config / CLI command
   actionguard mcp                           Run as Model Context Protocol (MCP) stdio server
   actionguard help                          Show this help message
 
 \x1B[1mOPTIONS:\x1B[0m
   --pin <hash>             Expected schema_sha256 digest to enforce
-  --format <json|sarif>    Output machine-readable report format
+  --format <text|json|sarif> Output format (json supported on search/check; sarif on check)
+  --tools                  Search capability-indexed MCP tools instead of server summaries
+  --grade <grade>          Filter search by grade (A+, A, B, C, D, verified, all)
+  --limit <n>              Maximum search matches to return
+  --client <ide>           Target client for connect: cursor, claude, claude-code, vscode, zed, windsurf
+  --mode <url|header|direct> Proxy lock mode for connect (default: url)
   --header <name:value>    Custom HTTP header for authenticated endpoints
   --comment-pr             Post or update rich markdown review comment on GitHub PR
   --github-token <token>   GitHub API token for PR comments (default $GITHUB_TOKEN)
 
 \x1B[1mEXAMPLES:\x1B[0m
-  npx actionguard init
-  npx actionguard inspect https://example.com/mcp
-  npx actionguard compile ./actionguard.json
-  npx actionguard check https://actionguard.ai/mcp --pin 4f53cda18c2b...
-  npx actionguard check https://api.example.com/mcp --pin 4f53cda18c2b... --format sarif
-  npx actionguard mcp
+  npx @actionguard/cli init
+  npx @actionguard/cli inspect https://example.com/mcp
+  npx @actionguard/cli search booking --tools --grade A
+  npx @actionguard/cli connect actionguard.ai --client claude-code
+  npx @actionguard/cli compile ./actionguard.json
+  npx @actionguard/cli check https://actionguard.ai/mcp --pin 4f53cda18c2b...
+  npx @actionguard/cli mcp
 `);
 }
 async function handleInit(customName) {
@@ -21401,6 +21409,221 @@ async function handleCheck(targetUrl, pinnedHash, format = "text", options = {})
     process.exit(1);
   }
 }
+function getApiBase() {
+  return (process.env.ACTIONGUARD_API_BASE || "https://actionguard.ai").replace(/\/+$/, "");
+}
+function buildCliZeroTrustProxyUrl(targetUrl, pinnedHash, apiBase = "https://actionguard.ai") {
+  const sp = new URLSearchParams({ target: targetUrl });
+  if (pinnedHash?.trim()) {
+    sp.set("pin", pinnedHash.trim());
+  }
+  return `${apiBase.replace(/\/+$/, "")}/v1/proxy?${sp.toString()}`;
+}
+function formatCliClientConfig(client, service, mode = "url", apiBase = "https://actionguard.ai") {
+  const cleanBase = apiBase.replace(/\/+$/, "");
+  const targetUrl = mode === "direct" ? service.url : mode === "header" ? `${cleanBase}/proxy/${service.slug}` : buildCliZeroTrustProxyUrl(service.url, service.pinnedHash, cleanBase);
+  const headers = {};
+  if (mode === "header" && service.pinnedHash?.trim()) {
+    headers["x-actionguard-pin"] = service.pinnedHash.trim();
+  }
+  if (client === "claude-code") {
+    const cliUrl = mode === "direct" ? service.url : buildCliZeroTrustProxyUrl(service.url, service.pinnedHash, cleanBase);
+    return `claude mcp add --transport http ${service.slug} "${cliUrl}"`;
+  }
+  if (client === "vscode") {
+    return JSON.stringify(
+      {
+        "mcp.servers": {
+          [service.slug]: {
+            url: targetUrl,
+            ...Object.keys(headers).length > 0 ? { headers } : {}
+          }
+        }
+      },
+      null,
+      2
+    );
+  }
+  if (client === "zed") {
+    return JSON.stringify(
+      {
+        context_servers: {
+          [service.slug]: {
+            endpoint: targetUrl,
+            ...Object.keys(headers).length > 0 ? { headers } : {}
+          }
+        }
+      },
+      null,
+      2
+    );
+  }
+  if (client === "windsurf") {
+    return JSON.stringify(
+      {
+        mcpServers: {
+          [service.slug]: {
+            serverUrl: targetUrl,
+            ...Object.keys(headers).length > 0 ? { headers } : {}
+          }
+        }
+      },
+      null,
+      2
+    );
+  }
+  return JSON.stringify(
+    {
+      mcpServers: {
+        [service.slug]: {
+          url: targetUrl,
+          ...Object.keys(headers).length > 0 ? { headers } : {}
+        }
+      }
+    },
+    null,
+    2
+  );
+}
+async function handleSearch(opts) {
+  const apiBase = getApiBase();
+  const endpoint = new URL(opts.tools ? `${apiBase}/api/tools` : `${apiBase}/v1/routing/resolve`);
+  if (opts.query.trim()) {
+    endpoint.searchParams.set("q", opts.query.trim());
+  }
+  if (opts.grade?.trim()) {
+    endpoint.searchParams.set("grade", opts.grade.trim());
+  }
+  if (typeof opts.limit === "number" && Number.isFinite(opts.limit) && opts.limit > 0) {
+    endpoint.searchParams.set("limit", String(Math.trunc(opts.limit)));
+  }
+  const res = await fetch(endpoint.toString());
+  if (!res.ok) {
+    console.error(`\x1B[31mSearch failed:\x1B[0m HTTP ${res.status} from ${endpoint.toString()}`);
+    process.exit(1);
+  }
+  const data = await res.json();
+  if (opts.format === "json") {
+    console.log(JSON.stringify(data, null, 2));
+    return;
+  }
+  if (opts.tools) {
+    const tools = data.tools || [];
+    const filteredCount = Number(data.filteredCount ?? tools.length);
+    const totalTools = Number(data.totalTools ?? filteredCount);
+    console.log(
+      `
+\x1B[1m\x1B[36mActionGuard Verified MCP Tools\x1B[0m (${filteredCount} match${filteredCount === 1 ? "" : "es"} of ${totalTools} indexed)
+`
+    );
+    if (tools.length === 0) {
+      console.log("  No matching verified MCP tools found.\n");
+      return;
+    }
+    for (const t of tools) {
+      const server = t.server || {};
+      const params = Array.isArray(t.param_names) ? t.param_names : [];
+      const pin = typeof server.schema_sha256 === "string" ? server.schema_sha256 : "";
+      console.log(
+        `  \x1B[1m${String(t.tool_name)}\x1B[0m  \x1B[32m[${String(server.overall_grade ?? "A")}]\x1B[0m  ${String(server.display_name ?? server.slug ?? "")}`
+      );
+      if (t.description) {
+        console.log(`    ${String(t.description).slice(0, 140)}`);
+      }
+      if (params.length > 0) {
+        console.log(`    params: ${params.join(", ")}`);
+      }
+      console.log(
+        `    endpoint: ${String(server.endpoint_url ?? "")}${pin ? ` | pin: ${pin.slice(0, 16)}...` : ""}`
+      );
+      if (server.slug) {
+        console.log(`    connect:  npx @actionguard/cli connect ${String(server.slug)}`);
+      }
+      console.log("");
+    }
+    return;
+  }
+  const matches = data.matches || [];
+  console.log(
+    `
+\x1B[1m\x1B[36mActionGuard Verified MCP Servers\x1B[0m (${matches.length} result${matches.length === 1 ? "" : "s"})
+`
+  );
+  if (matches.length === 0) {
+    console.log("  No matching verified MCP servers found.\n");
+    return;
+  }
+  for (const m of matches) {
+    const pin = typeof m.current_schema_sha256 === "string" ? m.current_schema_sha256 : "";
+    const latency = typeof m.last_latency_ms === "number" ? ` \u2022 ${m.last_latency_ms}ms` : "";
+    const toolCount = typeof m.tool_count === "number" && m.tool_count > 0 ? ` \u2022 ${m.tool_count} tools` : "";
+    const matchedTools = Array.isArray(m.matched_tools) ? m.matched_tools : [];
+    console.log(
+      `  \x1B[1m${String(m.display_name ?? m.slug)}\x1B[0m  \x1B[32m[${String(m.overall_grade ?? "A")}]\x1B[0m${latency}${toolCount}`
+    );
+    console.log(`    url:     ${String(m.url ?? "")}`);
+    if (pin) {
+      console.log(`    pin:     ${pin}`);
+    }
+    if (matchedTools.length > 0) {
+      console.log(`    matched: ${matchedTools.join(", ")}`);
+    }
+    if (m.slug) {
+      console.log(`    connect: npx @actionguard/cli connect ${String(m.slug)}`);
+    }
+    console.log("");
+  }
+}
+async function handleConnect(target, opts) {
+  if (!target || target.startsWith("--")) {
+    console.error(
+      "\x1B[31mError:\x1B[0m Missing server slug or URL. Usage: actionguard connect <slug|url> [--client cursor|claude|claude-code|vscode|zed|windsurf]"
+    );
+    process.exit(1);
+  }
+  const apiBase = getApiBase();
+  const publicProxyBase = process.env.ACTIONGUARD_PROXY_BASE || "https://actionguard.ai";
+  let slug = target;
+  let upstreamUrl = target;
+  let pinnedHash = opts.pin?.trim() || null;
+  if (/^https?:\/\//i.test(target)) {
+    const parsed = new URL(target);
+    slug = parsed.hostname.toLowerCase().replace(/[^a-z0-9._-]/g, "-");
+    if (!pinnedHash && opts.mode !== "direct") {
+      const report = await runInspection(target);
+      pinnedHash = report.hashes.schema_sha256 || null;
+    }
+  } else {
+    const res = await fetch(`${apiBase}/api/servers/${encodeURIComponent(target)}`);
+    if (!res.ok) {
+      console.error(
+        `\x1B[31mConnect lookup failed:\x1B[0m Server "${target}" returned HTTP ${res.status}`
+      );
+      process.exit(1);
+    }
+    const payload = await res.json();
+    const ep = payload.endpoints?.[0];
+    if (!ep?.url) {
+      console.error(
+        `\x1B[31mConnect lookup failed:\x1B[0m No active MCP endpoint found for "${target}"`
+      );
+      process.exit(1);
+    }
+    slug = payload.service?.slug || target;
+    upstreamUrl = ep.url;
+    if (!pinnedHash) {
+      pinnedHash = ep.current_schema_sha256 || null;
+    }
+  }
+  console.log(
+    formatCliClientConfig(
+      opts.client,
+      { slug, url: upstreamUrl, pinnedHash },
+      opts.mode,
+      publicProxyBase
+    )
+  );
+}
 async function handleMcpStdio() {
   const rl = import_node_readline.default.createInterface({
     input: process.stdin,
@@ -21429,7 +21652,7 @@ async function handleMcpStdio() {
             },
             serverInfo: {
               name: "actionguard-inspector",
-              version: "1.0.11"
+              version: "1.0.12"
             }
           }
         });
@@ -21684,6 +21907,46 @@ async function main() {
     const formatIdx = args.indexOf("--format");
     const format = formatIdx !== -1 ? args[formatIdx + 1] : "text";
     await handleCheck(args[1], pinHash, format, { commentPr, githubToken });
+  } else if (command === "search") {
+    const flagWithValue = /* @__PURE__ */ new Set(["--grade", "--limit", "--format", "--github-token"]);
+    const queryTokens = [];
+    for (let i = 1; i < args.length; i++) {
+      const tok = args[i];
+      if (flagWithValue.has(tok)) {
+        i++;
+      } else if (!tok.startsWith("--")) {
+        queryTokens.push(tok);
+      }
+    }
+    const gradeIdx = args.indexOf("--grade");
+    const limitIdx = args.indexOf("--limit");
+    const formatIdx = args.indexOf("--format");
+    await handleSearch({
+      query: queryTokens.join(" "),
+      tools: args.includes("--tools"),
+      grade: gradeIdx !== -1 ? args[gradeIdx + 1] : void 0,
+      limit: limitIdx !== -1 ? Number.parseInt(args[limitIdx + 1] ?? "", 10) : void 0,
+      format: formatIdx !== -1 && args[formatIdx + 1] === "json" ? "json" : "text"
+    });
+  } else if (command === "connect") {
+    const clientIdx = args.indexOf("--client");
+    const rawClient = clientIdx !== -1 ? args[clientIdx + 1] : "cursor";
+    const validClients = /* @__PURE__ */ new Set([
+      "cursor",
+      "claude",
+      "claude-code",
+      "vscode",
+      "zed",
+      "windsurf"
+    ]);
+    const client = validClients.has(rawClient) ? rawClient : "cursor";
+    const modeIdx = args.indexOf("--mode");
+    const rawMode = modeIdx !== -1 ? args[modeIdx + 1] : "url";
+    const validModes = /* @__PURE__ */ new Set(["url", "header", "direct"]);
+    const mode = validModes.has(rawMode) ? rawMode : "url";
+    const pinIdx = args.indexOf("--pin");
+    const pin = pinIdx !== -1 ? args[pinIdx + 1] : void 0;
+    await handleConnect(args[1], { client, mode, pin });
   } else if (command === "mcp" || command === "server") {
     await handleMcpStdio();
   } else {

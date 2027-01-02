@@ -32,7 +32,7 @@ export async function queryRecentListedDrifts(db: D1Database): Promise<RecentDri
          JOIN service_endpoints ep ON d.endpoint_id = ep.id
          JOIN services s ON ep.service_id = s.id
          WHERE s.listed = 1
-         ORDER BY d.detected_at DESC
+         ORDER BY REPLACE(d.detected_at, 'T', ' ') DESC, d.rowid DESC
          LIMIT 10`,
       )
       .all<RecentDriftItem>();

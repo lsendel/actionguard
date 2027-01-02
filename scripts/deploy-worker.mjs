@@ -43,10 +43,12 @@ export async function verifyLiveReadback({
   redirectProbeUrl = DEFAULT_REDIRECT_PROBE_URL,
   fetchFn = globalThis.fetch,
   sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
+  maxAttempts = 8,
+  retryDelayMs = 3000,
 } = {}) {
   let lastStatus = 0;
   let lastVersion = '';
-  for (let attempt = 1; attempt <= 3; attempt++) {
+  for (let attempt = 1; attempt <= maxAttempts; attempt++) {
     const sep = probeUrl.includes('?') ? '&' : '?';
     const bustUrl = `${probeUrl}${sep}ag-release=${Date.now()}-${attempt}`;
     const res = await fetchFn(bustUrl, {
@@ -59,8 +61,8 @@ export async function verifyLiveReadback({
     if (lastStatus === 200 && lastVersion === expectedVersion) {
       break;
     }
-    if (attempt < 3) {
-      await sleep(3000);
+    if (attempt < maxAttempts) {
+      await sleep(retryDelayMs);
     }
   }
   if (lastStatus !== 200) {

@@ -22,12 +22,13 @@ export async function queryListedFeedDriftItems(db: D1Database): Promise<Timesta
     const rows = await db
       .prepare(
         `SELECT d.id, d.detected_at, d.severity, d.change_type, d.summary_json,
+                d.from_snapshot_id, d.to_snapshot_id,
                 s.slug, s.display_name, s.canonical_domain
          FROM drift_events d
          JOIN service_endpoints ep ON d.endpoint_id = ep.id
          JOIN services s ON ep.service_id = s.id
          WHERE s.listed = 1
-         ORDER BY d.detected_at DESC
+         ORDER BY REPLACE(d.detected_at, 'T', ' ') DESC, d.rowid DESC
          LIMIT 25`,
       )
       .all<{
@@ -36,6 +37,8 @@ export async function queryListedFeedDriftItems(db: D1Database): Promise<Timesta
         severity: string;
         change_type: string;
         summary_json: string;
+        from_snapshot_id: string | null;
+        to_snapshot_id: string | null;
         slug: string;
         display_name: string;
         canonical_domain: string;
@@ -69,12 +72,20 @@ export async function queryListedFeedDriftItems(db: D1Database): Promise<Timesta
         // Ignore malformed summary_json
       }
 
+      const profileUrl = `https://actionguard.ai/servers/${encodeURIComponent(row.slug)}`;
+      const diffUrl =
+        row.from_snapshot_id && row.to_snapshot_id
+          ? `https://actionguard.ai/diff?server=${encodeURIComponent(row.slug)}&from=${encodeURIComponent(row.from_snapshot_id)}&to=${encodeURIComponent(row.to_snapshot_id)}`
+          : null;
+
       const prefix =
         row.severity === 'breaking' ? 'Breaking Schema Drift' : 'Prompt / Metadata Drift Warning';
       out.push({
         title: `${prefix}: ${row.display_name} (${row.change_type})`,
-        link: `https://actionguard.ai/servers/${row.slug}`,
-        description: `Detected ${row.change_type} (${row.severity}) on ${row.canonical_domain}.${hashDetail}`,
+        link: diffUrl ?? profileUrl,
+        description: diffUrl
+          ? `Detected ${row.change_type} (${row.severity}) on ${row.canonical_domain}.${hashDetail} Inspect visual diff: ${diffUrl} (Profile: ${profileUrl})`
+          : `Detected ${row.change_type} (${row.severity}) on ${row.canonical_domain}.${hashDetail}`,
         pubDate: dt.toUTCString(),
         guid: row.id.startsWith('drift_') ? row.id : `drift_${row.id}`,
         sortMs: dt.getTime(),
