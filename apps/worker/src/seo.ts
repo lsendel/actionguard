@@ -33,6 +33,7 @@ export function renderSitemapXml(
     { loc: 'https://actionguard.ai/docs', priority: '0.8', changefreq: 'weekly' },
     { loc: 'https://actionguard.ai/llms.txt', priority: '0.8', changefreq: 'daily' },
     { loc: 'https://actionguard.ai/llms-full.txt', priority: '0.7', changefreq: 'daily' },
+    { loc: 'https://actionguard.ai/docs/change-check', priority: '0.8', changefreq: 'weekly' },
     { loc: 'https://actionguard.ai/docs/mcp-schema-drift', priority: '0.8', changefreq: 'weekly' },
     {
       loc: 'https://actionguard.ai/docs/zero-trust-proxy',

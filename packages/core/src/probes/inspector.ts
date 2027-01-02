@@ -70,6 +70,7 @@ export async function runInspection(
     hashes,
     findings,
     tools: discoveredTools,
+    toolsListPaginated: options.mockTools ? false : transportResult.toolsListPaginated,
     tokenCostEstimate,
     generatedArtifacts: artifacts,
   };

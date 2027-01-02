@@ -146,6 +146,18 @@ npx @actionguard/cli check https://api.myservice.com/mcp --pin <hash>
 
 ---
 
+## Change Check: verify a server before trusting it
+
+```bash
+curl -sS https://actionguard.ai/v1/check \
+  -H 'Content-Type: application/json' \
+  -d '{"url":"https://mcp.example.com/mcp","schema_sha256":"<pin>","descriptions_sha256":"<pin>"}'
+```
+
+Returns `verdict` (`match`, `drift`, `unknown`) and `action` (`proceed`, `review`). Use the server only on `proceed`. Over MCP, call `actionguard_check_drift`. Full contract and limits: [docs/change-check](https://actionguard.ai/docs/change-check).
+
+---
+
 ## Core Product Pillars
 
 1. **The 5-Stage Live Inspector ("SSL Labs for Agents"):** Zero-signup diagnostic tool running live edge probes against MCP and A2A endpoints, returning an A+ to F scorecard and instant copy-paste fixes.

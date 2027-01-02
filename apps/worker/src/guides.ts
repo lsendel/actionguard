@@ -9,6 +9,69 @@ interface GuideArticle {
 }
 
 export const GUIDES: Record<string, GuideArticle> = {
+  'change-check': {
+    slug: 'change-check',
+    title: 'Check an MCP Server for Changes Before Your Agent Trusts It',
+    headline: 'Change Check: /v1/check and actionguard_check_drift',
+    description:
+      "One call that compares a live MCP server's tool schema and descriptions with your pinned hashes or the last recorded version, and returns a verdict.",
+    readingTime: '3 min read',
+    updatedAt: 'January 2, 2027',
+    contentHtml: `
+      <h2>The call</h2>
+      <p>No API key needed. The check reads the server live and stores nothing.</p>
+      <pre><code>curl -sS https://actionguard.ai/v1/check \\
+  -H 'Content-Type: application/json' \\
+  -d '{
+    "url": "https://mcp.example.com/mcp",
+    "schema_sha256": "&lt;your pinned schema hash&gt;",
+    "descriptions_sha256": "&lt;your pinned descriptions hash&gt;"
+  }'</code></pre>
+      <p>Or <code>GET /v1/check?url=...&amp;schema_sha256=...&amp;descriptions_sha256=...</code>. Over MCP (<code>https://actionguard.ai/mcp</code>), call <code>actionguard_check_drift</code> with <code>url</code>, <code>pinnedSchemaHash</code> and <code>pinnedDescriptionsHash</code>.</p>
+
+      <h2>Getting your pins</h2>
+      <p>Call once without hashes, read the server's tools yourself, then save <code>schema.observed</code> and <code>descriptions.observed</code>. They are present when the tools could be read.</p>
+
+      <h2>Response</h2>
+      <pre><code>{
+  "url": "https://mcp.example.com/mcp",
+  "verdict": "drift",
+  "action": "review",
+  "reason": "hashes_differ",
+  "message": "The tool catalog differs from the baseline.",
+  "baseline_source": "pinned",
+  "baseline_recorded_at": null,
+  "schema": { "baseline": "9f2c...", "observed": "9f2c...", "changed": false },
+  "descriptions": { "baseline": "41ab...", "observed": "c07d...", "changed": true },
+  "tool_count": 4,
+  "warnings": [],
+  "checked_at": "2027-01-02T06:00:00.000Z"
+}</code></pre>
+
+      <h2>What to do with it</h2>
+      <p><strong>Use the server only when <code>action</code> is <code>proceed</code>.</strong> Treat errors and timeouts the same as <code>review</code>. The HTTP status does not carry the verdict.</p>
+      <ul>
+        <li><code>verdict: match</code>, <code>reason: hashes_match</code>: both hashes match. <code>action: proceed</code>.</li>
+        <li><code>match</code>, <code>partial_pin</code>: you pinned only one hash. <code>review</code>.</li>
+        <li><code>match</code>, <code>injection_findings</code>: unchanged, but the tool text matches a prompt-injection pattern listed in <code>warnings</code>. <code>review</code>.</li>
+        <li><code>drift</code>, <code>hashes_differ</code>: something changed. <code>review</code>.</li>
+        <li><code>unknown</code>, <code>no_baseline</code>: nothing to compare with. <code>review</code>.</li>
+        <li><code>unknown</code>, <code>tools_unreadable</code>: unreachable, login required, or an empty tool list. <code>review</code>.</li>
+        <li><code>unknown</code>, <code>tools_list_paginated</code>: the server splits its tool list into pages, which this check does not read yet. <code>review</code>.</li>
+      </ul>
+
+      <h2>Pinned or recorded baseline</h2>
+      <p>With no hashes in the request, publicly listed servers are compared with the version ActionGuard last recorded (<code>baseline_source: recorded</code>, first seen at <code>baseline_recorded_at</code>). That record moves forward when ActionGuard observes a change, and nobody at your organization has approved it. Pin your own hashes to detect any change since your review.</p>
+
+      <h2>What it does not cover</h2>
+      <ul>
+        <li>A match means unchanged, not safe.</li>
+        <li>It reads what the server returns to ActionGuard at that moment. A server can answer your agent differently.</li>
+        <li>It covers tools only, not prompts, resources or tool results.</li>
+        <li>The hashes ignore changes to schema <code>default</code> values, and can miss a parameter that is literally named <code>title</code>, <code>description</code>, <code>default</code> or <code>example</code>.</li>
+      </ul>
+    `,
+  },
   'mcp-schema-drift': {
     slug: 'mcp-schema-drift',
     title: 'How to Prevent Silent Schema Drift & Tool Poisoning in MCP Servers',

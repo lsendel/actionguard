@@ -99,6 +99,8 @@ export interface InspectionReport {
   hashes: DualHashResult;
   findings: LintFinding[];
   tools: McpToolDefinition[];
+  /** True when tools/list returned a cursor, so `tools` is only the first page. */
+  toolsListPaginated?: boolean;
   tokenCostEstimate: number;
   generatedArtifacts: GeneratedArtifacts;
 }

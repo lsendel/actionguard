@@ -20573,6 +20573,7 @@ async function probeTransport(targetUrl, fetchFn) {
   let sessionId;
   let authRequired = false;
   let oauthCompliant = false;
+  let toolsListPaginated = false;
   const tools = [];
   if (targetUrl.startsWith("ws://") || targetUrl.startsWith("wss://")) {
     latencyMs = Date.now() - startTime;
@@ -20746,6 +20747,7 @@ async function probeTransport(targetUrl, fetchFn) {
             }
             if (toolsData.result?.tools && Array.isArray(toolsData.result.tools)) {
               tools.push(...toolsData.result.tools);
+              toolsListPaginated = Boolean(toolsData.result.nextCursor);
             }
           }
         } catch {
@@ -20780,6 +20782,7 @@ async function probeTransport(targetUrl, fetchFn) {
     authRequired,
     oauthCompliant,
     tools,
+    toolsListPaginated,
     findings
   };
 }
@@ -20816,6 +20819,7 @@ async function runInspection(targetUrl, options = {}) {
     hashes,
     findings,
     tools: discoveredTools,
+    toolsListPaginated: options.mockTools ? false : transportResult.toolsListPaginated,
     tokenCostEstimate,
     generatedArtifacts: artifacts
   };
