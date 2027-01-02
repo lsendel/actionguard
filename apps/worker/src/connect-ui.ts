@@ -111,7 +111,7 @@ export function renderConnectHtml(service?: {
   const initialPin =
     service?.pinnedHash !== undefined
       ? service.pinnedHash
-      : 'e6526042d17629662c3058bf6e7623ea64db560fae0a7cb3767b6d1cd368681d';
+      : '8370aecfd54e912780a2a10a4b2b9270c2006922eb9c3b6c3032a60c0d31b893';
 
   return `<!DOCTYPE html>
 <html lang="en">
