@@ -53,6 +53,7 @@ export function renderLlmsTxt(totalListed: number): string {
 
 ## Protocol & Machine Endpoints
 
+- [Change Check API](https://actionguard.ai/docs/change-check): \`GET|POST https://actionguard.ai/v1/check\` with \`url\` and optional \`schema_sha256\` + \`descriptions_sha256\`. Use the server only when \`action\` is \`proceed\`.
 - [Streamable HTTP MCP Server](https://actionguard.ai/mcp): JSON-RPC 2.0 MCP endpoint exposing \`actionguard_inspect\`, \`actionguard_check_drift\`, \`actionguard_search_servers\`, and \`actionguard_search_tools\`.
 - [Official MCP Registry Manifest](https://actionguard.ai/server.json): \`io.github.lsendel/actionguard\` registry metadata.
 - [A2A v1.0 Agent Card](https://actionguard.ai/.well-known/agent-card.json): Agent2Agent capability and interface declaration.
@@ -72,6 +73,7 @@ export function renderLlmsTxt(totalListed: number): string {
 ## Engineering Guides
 
 - [Protocol Guides Hub](https://actionguard.ai/docs)
+- [Change Check: verify an MCP server before trusting it](https://actionguard.ai/docs/change-check)
 - [Preventing MCP Schema Drift & Tool Poisoning](https://actionguard.ai/docs/mcp-schema-drift)
 - [Zero-Trust Runtime Gateway Proxy](https://actionguard.ai/docs/zero-trust-proxy)
 - [GitHub Actions PR Schema Gate](https://actionguard.ai/docs/github-pr-gate)
@@ -110,7 +112,7 @@ export function renderLlmsFullTxt(totalListed: number, topServers: LlmsVerifiedS
 
 Available read-only MCP tools:
 1. \`actionguard_inspect({ "url": "https://example.com/mcp" })\`: Runs a 5-stage live protocol, schema strictness, token-cost, and prompt-injection audit and returns \`schema_sha256\` + \`descriptions_sha256\`.
-2. \`actionguard_check_drift({ "url": "https://example.com/mcp", "pinnedSchemaHash": "<64-hex-sha256>" })\`: Verifies whether an upstream MCP server matches a pinned \`schema_sha256\`.
+2. \`actionguard_check_drift({ "url": "https://example.com/mcp", "pinnedSchemaHash": "<64-hex-sha256>", "pinnedDescriptionsHash": "<64-hex-sha256>" })\`: Compares the live tool catalog with your pins (or the last recorded version) and returns \`verdict\` and \`action\`.
 3. \`actionguard_search_servers({ "query": "docs", "grade": "A", "limit": 10 })\`: Searches verified public MCP servers and returns live endpoint URLs and pinned \`schema_sha256\` digests.
 4. \`actionguard_search_tools({ "query": "weather", "grade": "A", "limit": 10 })\`: Searches indexed MCP tools by capability, description, or parameter name across verified public servers.
 

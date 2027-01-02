@@ -10,6 +10,7 @@ export interface TransportProbeResult {
   authRequired: boolean;
   oauthCompliant?: boolean;
   tools: McpToolDefinition[];
+  toolsListPaginated?: boolean;
   findings: LintFinding[];
 }
 
@@ -46,6 +47,7 @@ export async function probeTransport(
   let sessionId: string | undefined;
   let authRequired = false;
   let oauthCompliant = false;
+  let toolsListPaginated = false;
   const tools: McpToolDefinition[] = [];
 
   // Check for WebSocket Transport Protocol
@@ -235,7 +237,7 @@ export async function probeTransport(
 
           if (toolsRes.ok) {
             const toolsContentType = toolsRes.headers.get('content-type') || '';
-            let toolsData: { result?: { tools?: McpToolDefinition[] } } = {};
+            let toolsData: { result?: { tools?: McpToolDefinition[]; nextCursor?: string } } = {};
             if (toolsContentType.includes('text/event-stream')) {
               const text = await toolsRes.text();
               const parsed = parseSseJsonPayload(text);
@@ -248,6 +250,7 @@ export async function probeTransport(
 
             if (toolsData.result?.tools && Array.isArray(toolsData.result.tools)) {
               tools.push(...toolsData.result.tools);
+              toolsListPaginated = Boolean(toolsData.result.nextCursor);
             }
           }
         } catch {
@@ -284,6 +287,7 @@ export async function probeTransport(
     authRequired,
     oauthCompliant,
     tools,
+    toolsListPaginated,
     findings,
   };
 }

@@ -16,6 +16,16 @@ export {
   type CatalogDiffReport,
 } from './linter/diff.js';
 
+// Change check
+export {
+  evaluateChange,
+  type ChangeBaseline,
+  type ChangeCheckReason,
+  type ChangeCheckResult,
+  type ChangeVerdict,
+  type HashComparison,
+} from './check/change-check.js';
+
 // Linters
 export {
   calculateToolTokenCost,

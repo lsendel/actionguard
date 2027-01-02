@@ -18,6 +18,7 @@ import {
   sendEmailViaResend,
 } from './alerts.js';
 import { type BadgeStyle, renderBadgeSvg, renderShieldsJson } from './badges.js';
+import { type ChangeCheckInput, ChangeCheckInputError, runChangeCheck } from './change-check.js';
 import { buildZeroTrustProxyUrl, renderConnectHtml } from './connect-ui.js';
 import { runScheduledRegistryDiscovery, syncCrawlerCatalog } from './crawler.js';
 import { queryFeaturedDiffShowcase, renderDiffPage } from './diff-ui.js';
@@ -1974,6 +1975,39 @@ const handleRoutingResolve = async (c: Context<{ Bindings: Env }>) => {
 app.get('/v1/routing/resolve', handleRoutingResolve);
 app.post('/v1/routing/resolve', handleRoutingResolve);
 
+// Change check: compare a live MCP server with pinned or recorded hashes before trusting it
+const handleChangeCheck = async (c: Context<{ Bindings: Env }>) => {
+  c.header('Access-Control-Allow-Origin', '*');
+  c.header('Cache-Control', 'no-store');
+
+  const input: ChangeCheckInput | null =
+    c.req.method === 'POST'
+      ? await c.req.json<ChangeCheckInput>().catch(() => null)
+      : {
+          url: c.req.query('url'),
+          schema_sha256: c.req.query('schema_sha256'),
+          descriptions_sha256: c.req.query('descriptions_sha256'),
+        };
+  if (!input || typeof input !== 'object') {
+    return c.json({ error: 'Request body must be a JSON object' }, 400);
+  }
+
+  try {
+    const { result } = await runChangeCheck(input, {
+      db: c.env.actionguard_db,
+      fetchFn: createInternalFetcher(c.env),
+    });
+    return c.json(result);
+  } catch (err: unknown) {
+    if (err instanceof ChangeCheckInputError) return c.json({ error: err.message }, 400);
+    console.error('Change check failed:', err);
+    return c.json({ error: 'Change check failed', verdict: 'unknown', action: 'review' }, 502);
+  }
+};
+
+app.get('/v1/check', handleChangeCheck);
+app.post('/v1/check', handleChangeCheck);
+
 // Streamable HTTP / JSON-RPC 2.0 MCP Protocol Endpoint
 const handleMcpProtocol = async (c: Context<{ Bindings: Env }>) => {
   if (c.req.method === 'GET') {
@@ -2058,7 +2092,7 @@ const handleMcpProtocol = async (c: Context<{ Bindings: Env }>) => {
           {
             name: 'actionguard_check_drift',
             description:
-              "Verify whether an MCP server's tools schema or descriptions have drifted from a pinned Dual-Hash.",
+              'Check an MCP server before trusting it: compare its live tool schema and descriptions with pinned hashes, or with the version ActionGuard last recorded. Proceed only when action is "proceed".',
             inputSchema: {
               type: 'object',
               properties: {
@@ -2068,10 +2102,14 @@ const handleMcpProtocol = async (c: Context<{ Bindings: Env }>) => {
                 },
                 pinnedSchemaHash: {
                   type: 'string',
-                  description: 'Pinned 64-char hex SHA-256 schema hash',
+                  description: 'Optional pinned 64-char hex SHA-256 schema hash',
+                },
+                pinnedDescriptionsHash: {
+                  type: 'string',
+                  description: 'Optional pinned 64-char hex SHA-256 descriptions hash',
                 },
               },
-              required: ['url', 'pinnedSchemaHash'],
+              required: ['url'],
             },
             annotations: {
               readOnlyHint: true,
@@ -2168,10 +2206,15 @@ const handleMcpProtocol = async (c: Context<{ Bindings: Env }>) => {
 
     if (toolName === 'actionguard_check_drift') {
       try {
-        const report = await runInspection(toolArgs.url, {
-          fetchFn: createInternalFetcher(c.env),
-        });
-        const matches = report.hashes.schema_sha256 === toolArgs.pinnedSchemaHash;
+        const { result, report } = await runChangeCheck(
+          {
+            url: toolArgs.url,
+            schema_sha256: toolArgs.pinnedSchemaHash,
+            descriptions_sha256: toolArgs.pinnedDescriptionsHash,
+          },
+          { db: c.env.actionguard_db, fetchFn: createInternalFetcher(c.env) },
+        );
+        const matches = result.verdict === 'match';
         return c.json({
           jsonrpc: '2.0',
           id,
@@ -2181,11 +2224,13 @@ const handleMcpProtocol = async (c: Context<{ Bindings: Env }>) => {
                 type: 'text',
                 text: JSON.stringify(
                   {
+                    ...result,
+                    // Fields returned by earlier versions of this tool
                     matches,
-                    targetUrl: toolArgs.url,
-                    expectedHash: toolArgs.pinnedSchemaHash,
-                    observedHash: report.hashes.schema_sha256,
                     drifted: !matches,
+                    targetUrl: result.url,
+                    expectedHash: result.schema.baseline,
+                    observedHash: result.schema.observed,
                     grade: report.score.grade,
                   },
                   null,
